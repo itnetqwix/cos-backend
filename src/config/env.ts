@@ -49,6 +49,7 @@ import dotenv from 'dotenv';
 import { z } from 'zod';
 import { SYSTEM_CONSTANTS } from './constants.js';
 import { resolveDeploymentCors } from './cors-policy.js';
+import { resolveDatingPhoneOtp } from './dating-phone-otp.js';
 
 dotenv.config();
 
@@ -99,8 +100,13 @@ const envSchema = z.object({
   LIVEKIT_API_SECRET: z.string().default(''),
   LIVEKIT_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(600),
   /**
-   * Ripmates phone OTP. `dev` accepts the fixed code 0000 and is refused when
-   * NODE_ENV=production. Empty means `dev` outside production and `none` in production.
+   * Ripmates deployment tier. Empty means `production` when NODE_ENV=production, otherwise
+   * `development`. Set `staging` on a non-production deployment built with NODE_ENV=production.
+   */
+  DATING_DEPLOYMENT_ENV: z.enum(['development', 'staging', 'production']).optional(),
+  /**
+   * Ripmates phone OTP. `dev` accepts the fixed code 0000 and sends no SMS. Empty means `dev`
+   * in development and `none` elsewhere. Staging must set `dev` explicitly; production refuses it.
    * `none` makes phone verification return 503 until an SMS provider is wired in.
    */
   DATING_PHONE_OTP_PROVIDER: z.enum(['none', 'dev']).optional(),
@@ -138,6 +144,18 @@ try {
   process.exit(1);
 }
 
+let datingPhoneOtp: ReturnType<typeof resolveDatingPhoneOtp>;
+try {
+  datingPhoneOtp = resolveDatingPhoneOtp({
+    nodeEnv: parsedEnv.data.NODE_ENV,
+    deploymentEnv: parsedEnv.data.DATING_DEPLOYMENT_ENV,
+    provider: parsedEnv.data.DATING_PHONE_OTP_PROVIDER,
+  });
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+}
+
 export const env = {
   ...parsedEnv.data,
   TRUST_PROXY_HOPS:
@@ -145,21 +163,15 @@ export const env = {
   CORS_ORIGINS: deploymentCors.origins.join(','),
   API_PUBLIC_ORIGIN: deploymentCors.apiOrigin,
   GUEST_COOKIE_SAMESITE: deploymentCors.sameSite,
-  DATING_PHONE_OTP_PROVIDER:
-    parsedEnv.data.DATING_PHONE_OTP_PROVIDER ??
-    (parsedEnv.data.NODE_ENV === 'production' ? 'none' : 'dev'),
+  DATING_DEPLOYMENT_ENV: datingPhoneOtp.deploymentEnv,
+  DATING_PHONE_OTP_PROVIDER: datingPhoneOtp.provider,
   DATING_LIVENESS_PROVIDER:
     parsedEnv.data.DATING_LIVENESS_PROVIDER ??
     (parsedEnv.data.NODE_ENV === 'production' ? 'manual' : 'dev'),
 };
 
-if (
-  env.NODE_ENV === 'production' &&
-  (env.DATING_PHONE_OTP_PROVIDER === 'dev' || env.DATING_LIVENESS_PROVIDER === 'dev')
-) {
-  console.error(
-    'DATING_PHONE_OTP_PROVIDER and DATING_LIVENESS_PROVIDER cannot be "dev" when NODE_ENV=production.',
-  );
+if (env.NODE_ENV === 'production' && env.DATING_LIVENESS_PROVIDER === 'dev') {
+  console.error('DATING_LIVENESS_PROVIDER cannot be "dev" when NODE_ENV=production.');
   process.exit(1);
 }
 
