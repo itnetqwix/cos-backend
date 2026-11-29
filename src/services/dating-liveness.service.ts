@@ -211,12 +211,17 @@ async function presignFor(
   });
 }
 
-async function assertUploaded(objectKey: string): Promise<void> {
+async function assertUploaded(
+  objectKey: string,
+  label: 'selfie' | 'video',
+): Promise<void> {
   const storage = getStorageService();
   if (!storage.inspectUploadedObject) return;
   const metadata = await storage.inspectUploadedObject(objectKey);
-  if (!metadata)
-    throw new ValidationError('The verification upload did not finish. Try again.');
+  if (!metadata || metadata.contentLength <= 0)
+    throw new ValidationError(
+      `Your verification ${label} upload did not finish. Try again.`,
+    );
 }
 
 async function submitFor(
@@ -235,8 +240,8 @@ async function submitFor(
       throw new ValidationError('Verification clip does not belong to this profile');
     }
   }
-  await assertUploaded(input.selfieObjectKey);
-  if (input.clipObjectKey) await assertUploaded(input.clipObjectKey);
+  await assertUploaded(input.selfieObjectKey, 'selfie');
+  if (input.clipObjectKey) await assertUploaded(input.clipObjectKey, 'video');
 
   const submitted = await DatingVerificationRepository.update(session.id, {
     status: DatingLivenessStatus.PROCESSING,

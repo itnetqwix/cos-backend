@@ -580,7 +580,8 @@ export function isSignableObjectKey(objectKey: string): boolean {
     parseChatAttachmentKey(objectKey) ||
     parseDatingPhotoObjectKey(objectKey) ||
     parseDatingChatAttachmentKey(objectKey) ||
-    parseDatingVerificationPhotoKey(objectKey),
+    parseDatingVerificationPhotoKey(objectKey) ||
+    parseDatingVerificationClipKey(objectKey),
   );
 }
 
