@@ -7,14 +7,40 @@ import {
   DatingProfileController,
 } from '../controllers/dating-profile.controller.js';
 import { DatingSafetyController } from '../controllers/dating-safety.controller.js';
+import {
+  DatingLivenessController,
+  DatingOnboardingController,
+} from '../controllers/dating-onboarding.controller.js';
 import { authorizeRoles, requireActiveCreator } from '../middleware/auth.middleware.js';
 import {
+  datingHandoffExchangeRateLimit,
   datingLikeRateLimit,
   datingMessageRateLimit,
+  datingPhoneCodeRateLimit,
+  datingPhoneVerifyRateLimit,
   datingPhotoPresignRateLimit,
+  datingPlaceSearchRateLimit,
   datingReportRateLimit,
   datingStreamRateLimit,
+  datingVerificationStartRateLimit,
 } from '../plugins/rate-limit.js';
+import {
+  adminVerificationQueueSwaggerSchema,
+  completeOnboardingSwaggerSchema,
+  currentVerificationSwaggerSchema,
+  getOnboardingSwaggerSchema,
+  handoffExchangeSwaggerSchema,
+  handoffPresignSwaggerSchema,
+  handoffSubmitSwaggerSchema,
+  presignVerificationCaptureSwaggerSchema,
+  reversePlaceSwaggerSchema,
+  saveOnboardingSwaggerSchema,
+  searchPlacesSwaggerSchema,
+  sendPhoneCodeSwaggerSchema,
+  startVerificationSwaggerSchema,
+  submitVerificationCaptureSwaggerSchema,
+  verifyPhoneCodeSwaggerSchema,
+} from '../schemas/dating-onboarding.schema.js';
 import {
   adminBanDatingProfileSwaggerSchema,
   adminDatingReportSwaggerSchema,
@@ -273,6 +299,112 @@ export async function registerDatingRoutes(fastify: FastifyInstance): Promise<vo
     DatingProfileController.confirmVerification,
   );
 
+  fastify.get(
+    '/dating/onboarding',
+    { schema: getOnboardingSwaggerSchema, onRequest: member() },
+    DatingOnboardingController.get,
+  );
+  fastify.put(
+    '/dating/onboarding',
+    { schema: saveOnboardingSwaggerSchema, onRequest: member() },
+    DatingOnboardingController.save,
+  );
+  fastify.post(
+    '/dating/onboarding/complete',
+    { schema: completeOnboardingSwaggerSchema, onRequest: member() },
+    DatingOnboardingController.complete,
+  );
+  fastify.post(
+    '/dating/onboarding/phone/send',
+    {
+      schema: sendPhoneCodeSwaggerSchema,
+      onRequest: member(),
+      config: { rateLimit: datingPhoneCodeRateLimit },
+    },
+    DatingOnboardingController.sendPhoneCode,
+  );
+  fastify.post(
+    '/dating/onboarding/phone/verify',
+    {
+      schema: verifyPhoneCodeSwaggerSchema,
+      onRequest: member(),
+      config: { rateLimit: datingPhoneVerifyRateLimit },
+    },
+    DatingOnboardingController.verifyPhoneCode,
+  );
+  fastify.get(
+    '/dating/onboarding/places',
+    {
+      schema: searchPlacesSwaggerSchema,
+      onRequest: member(),
+      config: { rateLimit: datingPlaceSearchRateLimit },
+    },
+    DatingOnboardingController.searchPlaces,
+  );
+  fastify.get(
+    '/dating/onboarding/places/reverse',
+    {
+      schema: reversePlaceSwaggerSchema,
+      onRequest: member(),
+      config: { rateLimit: datingPlaceSearchRateLimit },
+    },
+    DatingOnboardingController.reversePlace,
+  );
+
+  fastify.post(
+    '/dating/verification/sessions',
+    {
+      schema: startVerificationSwaggerSchema,
+      onRequest: member(),
+      config: { rateLimit: datingVerificationStartRateLimit },
+    },
+    DatingLivenessController.start,
+  );
+  fastify.get(
+    '/dating/verification/sessions/current',
+    { schema: currentVerificationSwaggerSchema, onRequest: member() },
+    DatingLivenessController.current,
+  );
+  fastify.post(
+    '/dating/verification/sessions/:id/presign',
+    { schema: presignVerificationCaptureSwaggerSchema, onRequest: member() },
+    DatingLivenessController.presign,
+  );
+  fastify.post(
+    '/dating/verification/sessions/:id/submit',
+    { schema: submitVerificationCaptureSwaggerSchema, onRequest: member() },
+    DatingLivenessController.submit,
+  );
+  fastify.post(
+    '/dating/verification/handoff/exchange',
+    {
+      schema: handoffExchangeSwaggerSchema,
+      config: { rateLimit: datingHandoffExchangeRateLimit },
+    },
+    DatingLivenessController.exchange,
+  );
+  fastify.post(
+    '/dating/verification/handoff/presign',
+    {
+      schema: handoffPresignSwaggerSchema,
+      config: { rateLimit: datingHandoffExchangeRateLimit },
+    },
+    DatingLivenessController.handoffPresign,
+  );
+  fastify.post(
+    '/dating/verification/handoff/submit',
+    {
+      schema: handoffSubmitSwaggerSchema,
+      config: { rateLimit: datingHandoffExchangeRateLimit },
+    },
+    DatingLivenessController.handoffSubmit,
+  );
+
+  fastify.get(
+    '/admin/dating/verifications',
+    { schema: adminVerificationQueueSwaggerSchema, onRequest: admin },
+    DatingLivenessController.adminQueue,
+  );
   fastify.get(
     '/admin/dating/reports',
     { schema: adminDatingReportsSwaggerSchema, onRequest: admin },

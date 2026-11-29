@@ -27,8 +27,15 @@ import {
   DATING_MAX_PROMPTS,
   DATING_METHODS,
 } from './dating-constants.js';
-import { assertLegalAge, assertStatedAge, fuzzCoordinates, parseBirthDate } from './dating-geo.js';
+import {
+  assertLegalAge,
+  assertStatedAge,
+  fuzzCoordinates,
+  parseBirthDate,
+} from './dating-geo.js';
 import { DatingNotificationRepository } from '../repositories/dating-safety.repository.js';
+import { DatingOnboardingRepository } from '../repositories/dating-onboarding.repository.js';
+import { DatingLivenessService } from './dating-liveness.service.js';
 import { assertDatingTextsAllowed } from './dating-policy.js';
 import {
   assertDatingImageSize,
@@ -394,6 +401,12 @@ export class DatingProfileService {
       throw new ForbiddenError('Your 420 Dating profile is banned');
     }
     if (status === 'ACTIVE') {
+      const onboarding = await DatingOnboardingRepository.findByUserId(userId);
+      if (onboarding && !onboarding.completedAt) {
+        throw new ValidationError(
+          'Finish Ripmates onboarding before activating your profile',
+        );
+      }
       if (profile.statedAge != null) assertStatedAge(profile.statedAge);
       else if (profile.birthDate) assertLegalAge(profile.birthDate);
       else throw new ValidationError('Enter your age');
@@ -472,6 +485,7 @@ export class DatingProfileService {
         ? DatingVerificationStatus.VERIFIED
         : DatingVerificationStatus.REJECTED;
     const updated = await DatingProfileRepository.updateVerification(profile.id, next);
+    await DatingLivenessService.recordManualDecision(profile.id, status === 'VERIFIED');
     const type =
       status === 'VERIFIED'
         ? DatingNotificationType.VERIFICATION_APPROVED

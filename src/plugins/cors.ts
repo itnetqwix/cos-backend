@@ -9,6 +9,7 @@ export const CORS_ALLOWED_HEADERS = [
   'Content-Type',
   'Authorization',
   'X-Requested-With',
+  'X-Ripmates-Handoff',
 ] as const;
 
 export function corsPluginOptions(allowedOrigins: readonly string[]) {

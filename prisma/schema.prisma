@@ -90,6 +90,7 @@ model User {
   reviewedCategoryProposals ReviewCategoryProposal[] @relation("CategoryProposalReviews")
   reviewsCreatedForTesters ProductReview[]     @relation("ReviewAdminCreator")
   tokeAuditLogs           TokeAuditLog[]       @relation("TokeAuditActor")
+  datingOnboarding        DatingOnboarding?
   passwordResetTokens     PasswordResetToken[]
   emailVerificationTokens EmailVerificationToken[]
   emailVerifiedAt         DateTime?
@@ -1096,6 +1097,8 @@ enum DatingIntention {
   PUFF_AND_PASS_FRIEND
   NEW_FRIENDS
   NOT_SURE
+  SHORT_TERM
+  OPEN_TO_EXPLORING
 }
 
 enum CannabisExperienceLevel {
@@ -1103,6 +1106,21 @@ enum CannabisExperienceLevel {
   CASUAL_PUFFER
   CONNOISSEUR
   BUDTENDER_PRO
+  OCCASIONAL_CONSUMER
+  REGULAR_CONSUMER
+}
+
+enum DatingLivenessStatus {
+  PENDING
+  PROCESSING
+  FULFILLED
+  FAILED
+  EXPIRED
+}
+
+enum DatingLivenessChannel {
+  DESKTOP
+  MOBILE_HANDOFF
 }
 
 enum DatingProfileStatus {
@@ -1189,9 +1207,35 @@ model DatingProfile {
   isIncognito               Boolean                  @default(false)
   isDistanceHidden          Boolean                  @default(false)
   isAgeHidden               Boolean                  @default(false)
+  firstName                 String?
+  lastName                  String?
+  genderIdentity            String?
+  genderSelfDescription     String?
+  sexCharacteristics        String?
+  pronouns                  String[]                 @default([])
+  heightCm                  Int?
+  ethnicity                 String[]                 @default([])
+  sexuality                 String?
+  connectionTypes           String[]                 @default([])
+  cannabisVibes             String[]                 @default([])
+  schoolStartYear           Int?
+  schoolEndYear             Int?
+  educationLevel            String?
+  workplace                 String?
+  jobTitle                  String?
+  hometownCity              String?
+  hometownState             String?
+  hometownCountry           String?
+  childrenStatus            String?
+  familyPlans               String?
+  religion                  String?
+  politics                  String?
+  /// Per-field "Show this on my profile?" flags. Keys are DATING_VISIBILITY_KEYS.
+  fieldVisibility           Json?
   createdAt                 DateTime                 @default(now())
   updatedAt                 DateTime                 @updatedAt
   photos                    DatingPhoto[]
+  verificationSessions      DatingVerificationSession[]
   preferences               DatingPreferences?
   likesSent                 DatingLike[]             @relation("DatingLikesSent")
   likesReceived             DatingLike[]             @relation("DatingLikesReceived")
@@ -1212,6 +1256,58 @@ model DatingProfile {
   @@index([status, longitudeFuzzy])
   @@index([userId])
   @@map("dating_profiles")
+}
+
+/// Resumable Ripmates onboarding state. Phone and OTP fields are private.
+model DatingOnboarding {
+  id              String    @id @default(uuid())
+  userId          String    @unique
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  currentStep     String    @default("phone")
+  answers         Json      @default("{}")
+  phoneE164       String?   @unique
+  phoneVerifiedAt DateTime?
+  pendingPhone    String?
+  otpCodeHash     String?
+  otpExpiresAt    DateTime?
+  otpSentAt       DateTime?
+  otpAttempts     Int       @default(0)
+  completedAt     DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@map("dating_onboarding")
+}
+
+/// One liveness attempt. Handoff secrets are stored as SHA-256 hashes only.
+model DatingVerificationSession {
+  id                    String                @id @default(uuid())
+  profileId             String
+  profile               DatingProfile         @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  status                DatingLivenessStatus  @default(PENDING)
+  channel               DatingLivenessChannel @default(DESKTOP)
+  provider              String
+  providerReference     String?
+  challenge             String
+  selfieObjectKey       String?               @unique
+  clipObjectKey         String?               @unique
+  failureReason         String?
+  consentedAt           DateTime
+  handoffEmail          String?
+  handoffCodeHash       String?               @unique
+  handoffCodeExpiresAt  DateTime?
+  handoffAttempts       Int                   @default(0)
+  handoffTokenHash      String?               @unique
+  handoffTokenExpiresAt DateTime?
+  submittedAt           DateTime?
+  completedAt           DateTime?
+  expiresAt             DateTime
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  @@index([profileId, createdAt])
+  @@index([status, submittedAt])
+  @@map("dating_verification_sessions")
 }
 
 model DatingPhoto {
