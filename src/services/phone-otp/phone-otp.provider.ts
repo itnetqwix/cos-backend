@@ -1,4 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
+import {
+  allowsDevelopmentOtp,
+  type DatingDeploymentEnv,
+} from '../../config/dating-phone-otp.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../utils/response.js';
 
@@ -24,10 +28,10 @@ const DEVELOPMENT_CODE = '0000';
 /** Accepts only 0000 and sends nothing. Construction fails in production. */
 export class DevelopmentPhoneOtpProvider implements PhoneOtpProvider {
   readonly name = 'dev';
-  readonly developmentHint = `Development mode: enter ${DEVELOPMENT_CODE}. No SMS is sent.`;
+  readonly developmentHint = `Development verification code: ${DEVELOPMENT_CODE}`;
 
-  constructor(nodeEnv: string = env.NODE_ENV) {
-    if (nodeEnv === 'production') {
+  constructor(deploymentEnv: DatingDeploymentEnv = env.DATING_DEPLOYMENT_ENV) {
+    if (!allowsDevelopmentOtp(deploymentEnv)) {
       throw new Error('The development phone OTP provider cannot run in production');
     }
   }
