@@ -98,6 +98,23 @@ const envSchema = z.object({
   LIVEKIT_API_KEY: z.string().default(''),
   LIVEKIT_API_SECRET: z.string().default(''),
   LIVEKIT_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(600),
+  /**
+   * Ripmates phone OTP. `dev` accepts the fixed code 0000 and is refused when
+   * NODE_ENV=production. Empty means `dev` outside production and `none` in production.
+   * `none` makes phone verification return 503 until an SMS provider is wired in.
+   */
+  DATING_PHONE_OTP_PROVIDER: z.enum(['none', 'dev']).optional(),
+  /**
+   * Ripmates liveness verification. `manual` queues captures for admin review.
+   * `dev` auto-approves a submitted capture and is refused when NODE_ENV=production.
+   * Empty means `dev` outside production and `manual` in production.
+   */
+  DATING_LIVENESS_PROVIDER: z.enum(['manual', 'dev']).optional(),
+  /** Nominatim-compatible search endpoint for onboarding address autocomplete. */
+  DATING_GEOCODER_URL: z.string().default('https://nominatim.openstreetmap.org'),
+  DATING_GEOCODER_USER_AGENT: z
+    .string()
+    .default('Ripmates/1.0 (https://www.ripskis.com)'),
 });
 
 const parsedEnv = envSchema.safeParse(process.env);
@@ -128,7 +145,23 @@ export const env = {
   CORS_ORIGINS: deploymentCors.origins.join(','),
   API_PUBLIC_ORIGIN: deploymentCors.apiOrigin,
   GUEST_COOKIE_SAMESITE: deploymentCors.sameSite,
+  DATING_PHONE_OTP_PROVIDER:
+    parsedEnv.data.DATING_PHONE_OTP_PROVIDER ??
+    (parsedEnv.data.NODE_ENV === 'production' ? 'none' : 'dev'),
+  DATING_LIVENESS_PROVIDER:
+    parsedEnv.data.DATING_LIVENESS_PROVIDER ??
+    (parsedEnv.data.NODE_ENV === 'production' ? 'manual' : 'dev'),
 };
+
+if (
+  env.NODE_ENV === 'production' &&
+  (env.DATING_PHONE_OTP_PROVIDER === 'dev' || env.DATING_LIVENESS_PROVIDER === 'dev')
+) {
+  console.error(
+    'DATING_PHONE_OTP_PROVIDER and DATING_LIVENESS_PROVIDER cannot be "dev" when NODE_ENV=production.',
+  );
+  process.exit(1);
+}
 
 if (
   env.NODE_ENV === 'production' &&

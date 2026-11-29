@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { ageFromBirthDate, distanceMiles } from './dating-geo.js';
 import { isDatingVideoObjectKey } from './storage.service.js';
+import { DATING_VISIBILITY_DEFAULTS } from './dating-constants.js';
 
 export interface DatingPrompt {
   promptId: string;
@@ -80,7 +81,8 @@ export async function presentPhotos(
 
 export function primaryPhoto(photos: PhotoLike[]): PhotoLike | null {
   const images = photos.filter(
-    (photo) => photo.moderationStatus === 'APPROVED' && !isDatingVideoObjectKey(photo.objectKey),
+    (photo) =>
+      photo.moderationStatus === 'APPROVED' && !isDatingVideoObjectKey(photo.objectKey),
   );
   return (
     images.find((photo) => photo.isPrimary) ??
@@ -89,7 +91,10 @@ export function primaryPhoto(photos: PhotoLike[]): PhotoLike | null {
   );
 }
 
-function displayedAge(profile: { birthDate: Date | null; statedAge?: number | null }): number | null {
+function displayedAge(profile: {
+  birthDate: Date | null;
+  statedAge?: number | null;
+}): number | null {
   if (profile.statedAge != null) return profile.statedAge;
   if (profile.birthDate) return ageFromBirthDate(profile.birthDate);
   return null;
@@ -118,7 +123,80 @@ type NarrativeSource = {
   latitudeFuzzy: number | null;
   longitudeFuzzy: number | null;
   photos: PhotoLike[];
+} & Partial<DetailSource>;
+
+type DetailSource = {
+  genderIdentity: string | null;
+  genderSelfDescription: string | null;
+  pronouns: string[];
+  heightCm: number | null;
+  ethnicity: string[];
+  sexuality: string | null;
+  connectionTypes: string[];
+  cannabisVibes: string[];
+  schoolStartYear: number | null;
+  schoolEndYear: number | null;
+  educationLevel: string | null;
+  workplace: string | null;
+  jobTitle: string | null;
+  hometownCity: string | null;
+  hometownState: string | null;
+  hometownCountry: string | null;
+  childrenStatus: string | null;
+  familyPlans: string | null;
+  religion: string | null;
+  politics: string | null;
+  fieldVisibility: Prisma.JsonValue | null;
 };
+
+function visibleFields(
+  value: Prisma.JsonValue | null | undefined,
+): Record<string, boolean> {
+  const map: Record<string, boolean> = { ...DATING_VISIBILITY_DEFAULTS };
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    for (const [key, flag] of Object.entries(value)) {
+      if (key in map && typeof flag === 'boolean') map[key] = flag;
+    }
+  }
+  return map;
+}
+
+/** Optional onboarding details, filtered by the owner's "Show this on my profile?" choices. */
+export function presentDetails(profile: Partial<DetailSource>) {
+  const show = visibleFields(profile.fieldVisibility);
+  const pick = <T>(key: string, value: T | null | undefined): T | null =>
+    show[key] && value != null && !(Array.isArray(value) && value.length === 0)
+      ? value
+      : null;
+  const years =
+    profile.schoolStartYear || profile.schoolEndYear
+      ? [profile.schoolStartYear, profile.schoolEndYear].filter(Boolean).join(' – ')
+      : null;
+  const hometown = [profile.hometownCity, profile.hometownState, profile.hometownCountry]
+    .filter(Boolean)
+    .join(', ');
+  return {
+    genderIdentity: pick(
+      'genderIdentity',
+      profile.genderIdentity === 'SELF_DESCRIBE'
+        ? profile.genderSelfDescription
+        : profile.genderIdentity,
+    ),
+    pronouns: pick('pronouns', profile.pronouns),
+    heightCm: pick('height', profile.heightCm),
+    ethnicity: pick('ethnicity', profile.ethnicity),
+    sexuality: pick('sexuality', profile.sexuality),
+    schoolYears: pick('schoolYears', years),
+    educationLevel: pick('educationLevel', profile.educationLevel),
+    workplace: pick('workplace', profile.workplace),
+    jobTitle: pick('jobTitle', profile.jobTitle),
+    hometown: pick('hometown', hometown || null),
+    children: pick('children', profile.childrenStatus),
+    familyPlans: pick('familyPlans', profile.familyPlans),
+    religion: pick('religion', profile.religion),
+    politics: pick('politics', profile.politics),
+  };
+}
 
 export async function presentNarrative(
   profile: NarrativeSource,
@@ -183,12 +261,15 @@ export async function presentNarrative(
       favoriteMethods: profile.favoriteMethods,
       cannabisExperienceLevel: profile.cannabisExperienceLevel,
       favoriteStrains: profile.favoriteStrains,
+      vibes: profile.cannabisVibes ?? [],
     },
     lifestyle: {
       datingIntention: profile.datingIntention,
       lifestyleInterests: profile.lifestyleInterests,
       bio: profile.bio,
+      connectionTypes: profile.connectionTypes ?? [],
     },
+    details: presentDetails(profile),
   };
 }
 
@@ -211,6 +292,12 @@ const SECRET_KEYS = new Set([
   'reviewedbyid',
   'reviewedat',
   'accountstatus',
+  'lastname',
+  'sexcharacteristics',
+  'phonee164',
+  'fieldvisibility',
+  'selfieobjectkey',
+  'clipobjectkey',
 ]);
 
 const PUBLIC_ONLY_SECRET_KEYS = new Set(['userid', 'status', 'isincognito']);

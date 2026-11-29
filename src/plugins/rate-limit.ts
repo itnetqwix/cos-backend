@@ -62,6 +62,20 @@ export const datingPhotoPresignRateLimit = {
   timeWindow: 60 * 60 * 1000,
 } as const;
 export const datingReportRateLimit = { max: 5, timeWindow: 24 * 60 * 60 * 1000 } as const;
+export const datingPhoneCodeRateLimit = { max: 5, timeWindow: 60 * 60 * 1000 } as const;
+export const datingPhoneVerifyRateLimit = {
+  max: 20,
+  timeWindow: 60 * 60 * 1000,
+} as const;
+export const datingPlaceSearchRateLimit = { max: 60, timeWindow: 60 * 1000 } as const;
+export const datingVerificationStartRateLimit = {
+  max: 6,
+  timeWindow: 60 * 60 * 1000,
+} as const;
+export const datingHandoffExchangeRateLimit = {
+  max: 10,
+  timeWindow: 15 * 60 * 1000,
+} as const;
 
 /**
  * New SSE handshakes only. One open stream is one request.

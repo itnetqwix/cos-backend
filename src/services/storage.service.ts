@@ -139,6 +139,37 @@ const DATING_VERIFICATION_KEY_PATTERN = new RegExp(
   `^dating-verification/(${DATING_UUID})/(${DATING_UUID})\\.(jpg|png|webp)$`,
   'i',
 );
+const DATING_VERIFICATION_CLIP_KEY_PATTERN = new RegExp(
+  `^dating-verification/(${DATING_UUID})/clips/(${DATING_UUID})\\.(webm|mp4)$`,
+  'i',
+);
+
+/** Short liveness clips recorded in the browser. MediaRecorder emits WebM (Chromium/Firefox) or MP4 (Safari). */
+export const DATING_VERIFICATION_CLIP_CONTENT_TYPES = {
+  'video/webm': 'webm',
+  'video/mp4': 'mp4',
+} as const;
+export const DATING_VERIFICATION_CLIP_MAX_BYTES = 15 * 1024 * 1024;
+
+export function buildDatingVerificationClipKey(parts: {
+  profileId: string;
+  contentType: string;
+  objectId?: string;
+}): string {
+  const extension =
+    DATING_VERIFICATION_CLIP_CONTENT_TYPES[
+      parts.contentType as keyof typeof DATING_VERIFICATION_CLIP_CONTENT_TYPES
+    ];
+  if (!extension) throw new ValidationError('Verification clips must be WebM or MP4');
+  return `dating-verification/${parts.profileId}/clips/${parts.objectId ?? randomUUID()}.${extension}`;
+}
+
+export function parseDatingVerificationClipKey(
+  objectKey: string,
+): { profileId: string; objectId: string } | null {
+  const match = DATING_VERIFICATION_CLIP_KEY_PATTERN.exec(objectKey);
+  return match ? { profileId: match[1], objectId: match[2] } : null;
+}
 
 export function isAllowedDatingImageContentType(
   contentType: string,
@@ -164,8 +195,10 @@ function datingImageExtension(contentType: string): string {
 }
 
 function datingMediaExtension(contentType: string): string {
-  if (isAllowedDatingImageContentType(contentType)) return DATING_IMAGE_CONTENT_TYPES[contentType];
-  if (isAllowedDatingVideoContentType(contentType)) return DATING_VIDEO_CONTENT_TYPES[contentType];
+  if (isAllowedDatingImageContentType(contentType))
+    return DATING_IMAGE_CONTENT_TYPES[contentType];
+  if (isAllowedDatingVideoContentType(contentType))
+    return DATING_VIDEO_CONTENT_TYPES[contentType];
   throw new ValidationError('Dating media must be a JPEG, PNG, WebP, MP4, WebM, or MOV');
 }
 
@@ -718,7 +751,10 @@ export async function signedDatingVerificationUrl(
 ): Promise<string | null> {
   return signedObjectUrl(
     objectKey,
-    (key) => Boolean(parseDatingVerificationPhotoKey(key)),
+    (key) =>
+      Boolean(
+        parseDatingVerificationPhotoKey(key) || parseDatingVerificationClipKey(key),
+      ),
     DATING_IMAGE_READ_TTL_SECONDS,
   );
 }

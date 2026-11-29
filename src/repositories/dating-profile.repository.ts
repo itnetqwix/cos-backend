@@ -57,6 +57,35 @@ export type DatingProfileWrite = {
   isDistanceHidden: boolean;
   isAgeHidden: boolean;
   preferences: DatingPreferencesWrite;
+  details?: DatingProfileDetails;
+};
+
+/** Optional onboarding columns. Visibility is applied by dating-view before anything is public. */
+export type DatingProfileDetails = {
+  firstName?: string | null;
+  lastName?: string | null;
+  genderIdentity?: string | null;
+  genderSelfDescription?: string | null;
+  sexCharacteristics?: string | null;
+  pronouns?: string[];
+  heightCm?: number | null;
+  ethnicity?: string[];
+  sexuality?: string | null;
+  connectionTypes?: string[];
+  cannabisVibes?: string[];
+  schoolStartYear?: number | null;
+  schoolEndYear?: number | null;
+  educationLevel?: string | null;
+  workplace?: string | null;
+  jobTitle?: string | null;
+  hometownCity?: string | null;
+  hometownState?: string | null;
+  hometownCountry?: string | null;
+  childrenStatus?: string | null;
+  familyPlans?: string | null;
+  religion?: string | null;
+  politics?: string | null;
+  fieldVisibility?: Prisma.InputJsonValue;
 };
 
 const preferenceFields = [
@@ -114,6 +143,7 @@ export class DatingProfileRepository {
         isIncognito: data.isIncognito,
         isDistanceHidden: data.isDistanceHidden,
         isAgeHidden: data.isAgeHidden,
+        ...(data.details ?? {}),
         preferences: { create: data.preferences },
       },
       include: profileInclude,
