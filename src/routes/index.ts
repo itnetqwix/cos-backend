@@ -259,6 +259,12 @@ import {
   zooteerRelayRateLimit,
 } from '../plugins/rate-limit.js';
 import { registerDatingRoutes } from './dating.routes.js';
+import { registerPotcastsAuditionRoutes } from './potcasts-audition.routes.js';
+import { registerPotcastsEpisodeRoutes } from './potcasts-episode.routes.js';
+import { registerPotcastsGuestRoutes } from './potcasts-guest.routes.js';
+import { registerPotcastsSessionRoutes } from './potcasts-session.routes.js';
+import { registerPotcastsRecordingRoutes } from './potcasts-recording.routes.js';
+import { registerPotcastsBroadcastRoutes } from './potcasts-broadcast.routes.js';
 
 export const routes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   // M12 rate limits. Registered here so the frozen M01 plugin order in
@@ -1578,4 +1584,10 @@ export const routes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
   );
 
   await registerDatingRoutes(fastify);
+  await registerPotcastsAuditionRoutes(fastify);
+  await registerPotcastsEpisodeRoutes(fastify);
+  await registerPotcastsGuestRoutes(fastify);
+  await registerPotcastsSessionRoutes(fastify);
+  await registerPotcastsRecordingRoutes(fastify);
+  await registerPotcastsBroadcastRoutes(fastify);
 };

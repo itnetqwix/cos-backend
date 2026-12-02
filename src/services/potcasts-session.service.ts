@@ -1,0 +1,344 @@
+import {
+  PotcastsConsentParticipant,
+  PotcastsLiveSessionStatus,
+  Role,
+} from '@prisma/client';
+import { env } from '../config/env.js';
+import { PotcastsGuestRepository } from '../repositories/potcasts-guest.repository.js';
+import { PotcastsSessionRepository } from '../repositories/potcasts-session.repository.js';
+import {
+  hashInvitationToken,
+  invitationTokenHashesMatch,
+} from './zooteer-invitation-token.js';
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from '../utils/response.js';
+import {
+  generatePotcastsRoomName,
+  POTCASTS_ROOM_PARTICIPANT_CAP,
+  potcastsRoomGateway,
+} from './potcasts-livekit.js';
+import { PotcastsRecordingService } from './potcasts-recording.service.js';
+import { PotcastsBroadcastService } from './potcasts-broadcast.service.js';
+
+/** Reads process env at call time so a test can supply fixture wording. Not legal copy. */
+export function currentConsent(): { version: string; text: string; supplied: boolean } {
+  const version = (
+    process.env.POTCASTS_CONSENT_VERSION ||
+    env.POTCASTS_CONSENT_VERSION ||
+    'pending-1'
+  ).trim();
+  const text = (
+    process.env.POTCASTS_CONSENT_TEXT ??
+    env.POTCASTS_CONSENT_TEXT ??
+    ''
+  ).trim();
+  return { version, text, supplied: text.length > 0 };
+}
+
+type Actor = { id: string; role: Role };
+
+function hostKey(userId: string) {
+  return `host:${userId}`;
+}
+
+function guestKey(identityId: string) {
+  return `guest:${identityId}`;
+}
+
+async function requireScheduledEpisode(episodeId: string) {
+  const episode = await PotcastsSessionRepository.findEpisode(episodeId);
+  if (!episode) throw new NotFoundError('Episode not found');
+  if (episode.status !== 'SCHEDULED')
+    throw new ConflictError('This episode is not scheduled');
+  if (!episode.hostUserId) throw new ConflictError('This episode has no host');
+  return episode;
+}
+
+async function requireApprovedGuest(episodeId: string) {
+  const join = await PotcastsSessionRepository.findApprovedGuest(episodeId);
+  if (!join) throw new ConflictError('This episode has no approved guest');
+  return join;
+}
+
+function hasConsent(
+  consents: { participantKey: string; consentVersion: string }[],
+  key: string,
+  version: string,
+) {
+  return consents.some(
+    (row) => row.participantKey === key && row.consentVersion === version,
+  );
+}
+
+export class PotcastsSessionService {
+  static consentText() {
+    const consent = currentConsent();
+    return { version: consent.version, text: consent.text, supplied: consent.supplied };
+  }
+
+  static async prepare(actor: Actor, episodeId: string) {
+    const episode = await requireScheduledEpisode(episodeId);
+    if (actor.role !== Role.ADMIN && actor.id !== episode.hostUserId) {
+      throw new ForbiddenError('You cannot prepare this session');
+    }
+    await requireApprovedGuest(episodeId);
+    const existing = await PotcastsSessionRepository.findByEpisode(episodeId);
+    if (existing) {
+      if (existing.status === PotcastsLiveSessionStatus.ENDED) {
+        throw new ConflictError('This session has ended');
+      }
+      return existing;
+    }
+    return PotcastsSessionRepository.create(episodeId);
+  }
+
+  static async get(episodeId: string) {
+    const session = await PotcastsSessionRepository.findByEpisode(episodeId);
+    if (!session) throw new NotFoundError('Session not found');
+    const recording = await PotcastsRecordingService.summaryForSession(session.id);
+    return { ...session, recording };
+  }
+
+  static async acceptConsent(
+    episodeId: string,
+    claimedVersion: string,
+    actor: Actor | null,
+    guestSessionToken: string | null,
+  ) {
+    const consent = currentConsent();
+    if (!consent.supplied) {
+      throw new ValidationError('Consent wording has not been supplied for this version');
+    }
+    if (claimedVersion !== consent.version) {
+      throw new ValidationError('Consent version is not current');
+    }
+    const episode = await requireScheduledEpisode(episodeId);
+    const guest = await requireApprovedGuest(episodeId);
+    const session = await this.get(episodeId);
+    if (session.status === PotcastsLiveSessionStatus.ENDED) {
+      throw new ConflictError('This session has ended');
+    }
+    const who = await this.participant(episode, guest, actor, guestSessionToken);
+    await PotcastsSessionRepository.acceptConsent({
+      sessionId: session.id,
+      participantKey: who.key,
+      participantKind: who.kind,
+      consentVersion: consent.version,
+    });
+    const fresh = await this.get(episodeId);
+    const ready =
+      hasConsent(
+        fresh.consents,
+        hostKey(episode.hostUserId as string),
+        consent.version,
+      ) && hasConsent(fresh.consents, guestKey(guest.guestIdentityId), consent.version);
+    if (
+      ready &&
+      (fresh.status === PotcastsLiveSessionStatus.PREPARING ||
+        fresh.status === PotcastsLiveSessionStatus.INTERRUPTED)
+    ) {
+      await PotcastsSessionRepository.setStatus({
+        episodeId,
+        from: [
+          PotcastsLiveSessionStatus.PREPARING,
+          PotcastsLiveSessionStatus.INTERRUPTED,
+        ],
+        status: PotcastsLiveSessionStatus.READY,
+      });
+    }
+    if (!ready && fresh.status === PotcastsLiveSessionStatus.READY) {
+      await PotcastsSessionRepository.setStatus({
+        episodeId,
+        from: [PotcastsLiveSessionStatus.READY],
+        status: PotcastsLiveSessionStatus.PREPARING,
+      });
+    }
+    return this.get(episodeId);
+  }
+
+  static async start(actor: Actor, episodeId: string) {
+    const episode = await requireScheduledEpisode(episodeId);
+    if (actor.role !== Role.ADMIN && actor.id !== episode.hostUserId) {
+      throw new ForbiddenError('You cannot start this session');
+    }
+    const guest = await requireApprovedGuest(episodeId);
+    const session = await this.get(episodeId);
+    const consent = currentConsent();
+    const ready =
+      hasConsent(
+        session.consents,
+        hostKey(episode.hostUserId as string),
+        consent.version,
+      ) && hasConsent(session.consents, guestKey(guest.guestIdentityId), consent.version);
+    if (!ready || session.status !== PotcastsLiveSessionStatus.READY) {
+      throw new ConflictError(
+        'Both participants must accept the current consent text first',
+      );
+    }
+    const room = session.livekitRoomName ?? generatePotcastsRoomName();
+    if (!room.startsWith('pc_'))
+      throw new ConflictError('Session room is not a POTCasts room');
+    await potcastsRoomGateway().createRoom(room, POTCASTS_ROOM_PARTICIPANT_CAP);
+    const changed = await PotcastsSessionRepository.setStatus({
+      episodeId,
+      from: [PotcastsLiveSessionStatus.READY],
+      status: PotcastsLiveSessionStatus.LIVE,
+      livekitRoomName: room,
+      startedAt: new Date(),
+      endedAt: null,
+    });
+    if (changed.count !== 1) throw new ConflictError('This session cannot be started');
+    const live = await this.get(episodeId);
+    await PotcastsRecordingService.onSessionLive({
+      sessionId: live.id,
+      episodeId,
+      roomName: room,
+    });
+    // PC-M06 starts its own HLS egress. It does not change the recording call above.
+    await PotcastsBroadcastService.onSessionLive({
+      sessionId: live.id,
+      episodeId,
+      roomName: room,
+    });
+    return this.get(episodeId);
+  }
+
+  static async end(actor: Actor, episodeId: string) {
+    await this.authorizeControl(actor, episodeId);
+    return this.finish(episodeId, PotcastsLiveSessionStatus.ENDED, [
+      PotcastsLiveSessionStatus.LIVE,
+      PotcastsLiveSessionStatus.READY,
+      PotcastsLiveSessionStatus.INTERRUPTED,
+    ]);
+  }
+
+  static async interrupt(actor: Actor, episodeId: string) {
+    await this.authorizeControl(actor, episodeId);
+    return this.finish(episodeId, PotcastsLiveSessionStatus.INTERRUPTED, [
+      PotcastsLiveSessionStatus.LIVE,
+    ]);
+  }
+
+  static async token(
+    episodeId: string,
+    actor: Actor | null,
+    guestSessionToken: string | null,
+  ) {
+    const episode = await requireScheduledEpisode(episodeId);
+    const guest = await requireApprovedGuest(episodeId);
+    const session = await this.get(episodeId);
+    if (session.status !== PotcastsLiveSessionStatus.LIVE || !session.livekitRoomName) {
+      throw new ConflictError('The live session has not started');
+    }
+    if (!session.livekitRoomName.startsWith('pc_')) {
+      throw new ConflictError('Session room is not a POTCasts room');
+    }
+    const who = await this.participant(episode, guest, actor, guestSessionToken);
+    const consent = currentConsent();
+    if (!hasConsent(session.consents, who.key, consent.version)) {
+      throw new ForbiddenError('Current consent is required before a live token');
+    }
+    const issued = await potcastsRoomGateway().issueToken({
+      identity: who.key,
+      name: who.name,
+      room: session.livekitRoomName,
+    });
+    return {
+      url: potcastsRoomGateway().url,
+      token: issued,
+      room: session.livekitRoomName,
+    };
+  }
+
+  private static async authorizeControl(actor: Actor, episodeId: string) {
+    const episode = await PotcastsSessionRepository.findEpisode(episodeId);
+    if (!episode) throw new NotFoundError('Episode not found');
+    if (actor.role !== Role.ADMIN && actor.id !== episode.hostUserId) {
+      throw new ForbiddenError('You cannot change this session');
+    }
+  }
+
+  private static async finish(
+    episodeId: string,
+    status: PotcastsLiveSessionStatus,
+    from: PotcastsLiveSessionStatus[],
+  ) {
+    const session = await this.get(episodeId);
+    if (session.livekitRoomName) {
+      try {
+        await potcastsRoomGateway().deleteRoom(session.livekitRoomName);
+      } catch {
+        // The status change still proceeds. Room cleanup can be retried.
+      }
+    }
+    const changed = await PotcastsSessionRepository.setStatus({
+      episodeId,
+      from,
+      status,
+      endedAt: new Date(),
+    });
+    if (changed.count !== 1) throw new ConflictError('This session cannot be changed');
+    const outcome =
+      status === PotcastsLiveSessionStatus.INTERRUPTED ? 'interrupted' : 'ended';
+    await PotcastsRecordingService.onSessionClosed({ episodeId, outcome });
+    await PotcastsBroadcastService.onSessionClosed({ episodeId, outcome });
+    return this.get(episodeId);
+  }
+
+  private static async participant(
+    episode: { hostUserId: string | null },
+    guest: {
+      guestIdentityId: string;
+      guestIdentity: {
+        id: string;
+        kind: string;
+        userId: string | null;
+        displayName: string;
+      };
+    },
+    actor: Actor | null,
+    guestSessionToken: string | null,
+  ) {
+    if (guestSessionToken) {
+      const tokenHash = hashInvitationToken(guestSessionToken.trim());
+      const session = await PotcastsGuestRepository.findJoinBySession(tokenHash);
+      if (!session || !invitationTokenHashesMatch(session.tokenHash, tokenHash)) {
+        throw new ForbiddenError('Guest session is not valid');
+      }
+      if (session.expiresAt.getTime() <= Date.now())
+        throw new ForbiddenError('Guest session has expired');
+      const identity = session.guestIdentity;
+      if (identity.id !== guest.guestIdentityId) {
+        throw new ForbiddenError('This guest session is for a different episode');
+      }
+      return {
+        key: guestKey(identity.id),
+        name: identity.displayName,
+        kind:
+          identity.kind === 'REGISTERED'
+            ? PotcastsConsentParticipant.REGISTERED_GUEST
+            : PotcastsConsentParticipant.EXTERNAL_GUEST,
+      };
+    }
+    if (!actor) throw new ForbiddenError('Authentication is required');
+    if (actor.id === episode.hostUserId) {
+      return {
+        key: hostKey(actor.id),
+        name: 'Host',
+        kind: PotcastsConsentParticipant.HOST,
+      };
+    }
+    if (guest.guestIdentity.userId && actor.id === guest.guestIdentity.userId) {
+      return {
+        key: guestKey(guest.guestIdentityId),
+        name: guest.guestIdentity.displayName,
+        kind: PotcastsConsentParticipant.REGISTERED_GUEST,
+      };
+    }
+    throw new ForbiddenError('You are not a participant in this session');
+  }
+}
