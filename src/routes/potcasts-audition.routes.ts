@@ -10,14 +10,19 @@ const idParams = {
   properties: { applicationId: { type: 'string', format: 'uuid' } },
 };
 
-function ok(message: string): FastifySchema {
+const listData = {
+  type: 'array',
+  items: { type: 'object', additionalProperties: true },
+};
+
+function ok(
+  message: string,
+  dataSchema: Record<string, unknown> = { type: 'object', additionalProperties: true },
+): FastifySchema {
   return {
     tags: ['POTCasts'],
     response: {
-      200: swaggerSuccessEnvelope(
-        { type: 'object', additionalProperties: true },
-        message,
-      ),
+      200: swaggerSuccessEnvelope(dataSchema, message),
       201: swaggerSuccessEnvelope(
         { type: 'object', additionalProperties: true },
         message,
@@ -49,12 +54,12 @@ export async function registerPotcastsAuditionRoutes(
   );
   fastify.get(
     '/potcasts/auditions/mine',
-    { preHandler: creator, schema: ok('Applications loaded') },
+    { preHandler: creator, schema: ok('Applications loaded', listData) },
     PotcastsAuditionController.mine,
   );
   fastify.get(
     '/potcasts/auditions/notices',
-    { preHandler: creator, schema: ok('Notices loaded') },
+    { preHandler: creator, schema: ok('Notices loaded', listData) },
     PotcastsAuditionController.notices,
   );
   fastify.post(
@@ -87,7 +92,7 @@ export async function registerPotcastsAuditionRoutes(
   );
   fastify.get(
     '/potcasts/admin/auditions',
-    { preHandler: admin, schema: ok('Applications loaded') },
+    { preHandler: admin, schema: ok('Applications loaded', listData) },
     PotcastsAuditionController.adminList,
   );
   fastify.get(

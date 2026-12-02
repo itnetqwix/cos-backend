@@ -10,15 +10,19 @@ const idParams = {
   properties: { episodeId: { type: 'string', format: 'uuid' } },
 };
 
-function ok(message: string): FastifySchema {
+const recordOrNull = {
+  anyOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }],
+};
+
+function ok(
+  message: string,
+  dataSchema: Record<string, unknown> = { type: 'object', additionalProperties: true },
+): FastifySchema {
   return {
     tags: ['POTCasts'],
     params: idParams,
     response: {
-      200: swaggerSuccessEnvelope(
-        { type: 'object', additionalProperties: true },
-        message,
-      ),
+      200: swaggerSuccessEnvelope(dataSchema, message),
       400: swaggerErrorEnvelope('Validation failed'),
       401: swaggerErrorEnvelope('Unauthorized'),
       403: swaggerErrorEnvelope('Forbidden'),
@@ -36,7 +40,7 @@ export async function registerPotcastsRecordingRoutes(
 
   fastify.get(
     '/potcasts/admin/episodes/:episodeId/recording',
-    { preHandler: admin, schema: ok('Recording loaded') },
+    { preHandler: admin, schema: ok('Recording loaded', recordOrNull) },
     PotcastsRecordingController.admin,
   );
   fastify.post(
