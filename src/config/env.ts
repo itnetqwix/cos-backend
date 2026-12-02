@@ -100,6 +100,27 @@ const envSchema = z.object({
   LIVEKIT_API_SECRET: z.string().default(''),
   LIVEKIT_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(600),
   /**
+   * Proposed PC-M03 default, not a frozen product rule.
+   * Hours until a guest invitation expires. 1–168, default 72.
+   */
+  POTCASTS_INVITE_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(72),
+  /**
+   * Proposed PC-M04 consent slot. Empty text means acceptance is refused.
+   * The wording is not a frozen legal text.
+   */
+  POTCASTS_CONSENT_VERSION: z.string().default('pending-1'),
+  POTCASTS_CONSENT_TEXT: z.string().default(''),
+  /**
+   * PC-M06 live HLS delivery. Empty means the public live endpoint refuses
+   * with 503 instead of a public object URL. This is not MEDIA_CDN_BASE_URL.
+   * The grant TTL is a proposed default, not a frozen product rule.
+   * Already-buffered playback can continue until the buffer ends.
+   */
+  POTCASTS_LIVE_CDN_HOST: z.string().default(''),
+  POTCASTS_LIVE_CF_KEY_PAIR_ID: z.string().default(''),
+  POTCASTS_LIVE_CF_PRIVATE_KEY: z.string().default(''),
+  POTCASTS_LIVE_GRANT_TTL_SECONDS: z.coerce.number().int().min(30).max(300).default(120),
+  /**
    * Ripmates deployment tier. Empty means `production` when NODE_ENV=production, otherwise
    * `development`. Set `staging` on a non-production deployment built with NODE_ENV=production.
    */

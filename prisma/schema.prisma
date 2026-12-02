@@ -108,6 +108,18 @@ model User {
   zooteerReportsReviewed     ZooteerAbuseReport[] @relation("ZooteerReportReviewer")
   datingProfile              DatingProfile?
   datingReportsReviewed      DatingReport[]       @relation("DatingReportReviewer")
+  potcastsAuditions          PotcastsAuditionApplication[] @relation("PotcastsAuditionApplicant")
+  potcastsAuditionAudits     PotcastsAuditionAudit[]       @relation("PotcastsAuditionAuditor")
+  potcastsHostEligibility    PotcastsHostEligibility?      @relation("PotcastsEligibleHost")
+  potcastsAuditionNotices    PotcastsAuditionNotice[]
+  potcastsEpisodesHosted     PotcastsEpisode[]             @relation("PotcastsEpisodeHost")
+  potcastsEpisodesCreated    PotcastsEpisode[]             @relation("PotcastsEpisodeCreator")
+  potcastsEpisodeAudits      PotcastsEpisodeAudit[]        @relation("PotcastsEpisodeAuditor")
+  potcastsEpisodeNotices     PotcastsEpisodeNotice[]
+  potcastsGuestIdentities    PotcastsGuestIdentity[]       @relation("PotcastsGuestUser")
+  potcastsInvitationsCreated PotcastsInvitation[]          @relation("PotcastsInvitationCreator")
+  potcastsJoinDecisions      PotcastsJoinRequest[]         @relation("PotcastsJoinApprover")
+  potcastsRecordingsPublished PotcastsRecording[]          @relation("PotcastsRecordingPublisher")
 
   // Private storage key for the creator profile image.
   // The API returns a short-lived presigned avatarUrl. That URL is not stored.
@@ -216,6 +228,7 @@ model Contest {
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
   submissions        Submission[]
+  potcastsAuditions  PotcastsAuditionApplication[]
 
   @@unique([seriesSlug, cycleMonth])
   @@index([seriesSlug, status])
@@ -1473,4 +1486,404 @@ model DatingNotification {
   @@index([profileId, readAt])
   @@index([profileId, createdAt])
   @@map("dating_notifications")
+}
+
+// PC-M01. Frozen statuses are submitted, needs information, approved, rejected.
+// UNDER_REVIEW is not a POTCasts status. Host assignment is PC-M02.
+enum PotcastsAuditionStatus {
+  SUBMITTED
+  NEEDS_INFORMATION
+  APPROVED
+  REJECTED
+}
+
+model PotcastsAuditionApplication {
+  id          String                  @id @default(uuid())
+  applicantId String
+  applicant   User                    @relation("PotcastsAuditionApplicant", fields: [applicantId], references: [id], onDelete: Restrict)
+  contestId   String
+  contest     Contest                 @relation(fields: [contestId], references: [id], onDelete: Restrict)
+  status      PotcastsAuditionStatus  @default(SUBMITTED)
+  statement   String                  @db.Text
+  feedback    String?                 @db.Text
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+  materials   PotcastsAuditionMaterial[]
+  audits      PotcastsAuditionAudit[]
+  notices     PotcastsAuditionNotice[]
+  eligibility PotcastsHostEligibility?
+
+  @@unique([applicantId, contestId])
+  @@index([status, createdAt])
+  @@index([applicantId, createdAt])
+  @@map("potcasts_audition_applications")
+}
+
+// Private object. byteSize stays null until the PUT is confirmed.
+// ponytail: 3 materials per application, raise when a product limit exists.
+model PotcastsAuditionMaterial {
+  id            String                      @id @default(uuid())
+  applicationId String
+  application   PotcastsAuditionApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  objectKey     String                      @unique
+  contentType   String
+  byteSize      Int?
+  confirmedAt   DateTime?
+  createdAt     DateTime                    @default(now())
+
+  @@index([applicationId, createdAt])
+  @@map("potcasts_audition_materials")
+}
+
+// One row per user. Written only when an application is approved.
+model PotcastsHostEligibility {
+  id            String                      @id @default(uuid())
+  userId        String                      @unique
+  user          User                        @relation("PotcastsEligibleHost", fields: [userId], references: [id], onDelete: Restrict)
+  applicationId String                      @unique
+  application   PotcastsAuditionApplication @relation(fields: [applicationId], references: [id], onDelete: Restrict)
+  grantedAt     DateTime                    @default(now())
+
+  @@map("potcasts_host_eligibilities")
+}
+
+model PotcastsAuditionAudit {
+  id             String                      @id @default(uuid())
+  applicationId  String
+  application    PotcastsAuditionApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  actorUserId    String
+  actor          User                        @relation("PotcastsAuditionAuditor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  previousStatus PotcastsAuditionStatus
+  newStatus      PotcastsAuditionStatus
+  action         String
+  reason         String?                     @db.Text
+  createdAt      DateTime                    @default(now())
+
+  @@index([applicationId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@map("potcasts_audition_audits")
+}
+
+// In-app audition outcome. Email is not sent: the channel is not specified.
+model PotcastsAuditionNotice {
+  id            String                      @id @default(uuid())
+  userId        String
+  user          User                        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  applicationId String
+  application   PotcastsAuditionApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  kind          String
+  message       String                      @db.Text
+  readAt        DateTime?
+  createdAt     DateTime                    @default(now())
+
+  @@index([userId, createdAt])
+  @@map("potcasts_audition_notices")
+}
+
+// PC-M02. Scheduling only. Live, recording, and guest states are later modules.
+enum PotcastsEpisodeStatus {
+  SCHEDULED
+  CANCELLED
+}
+
+model PotcastsEpisode {
+  id              String                @id @default(uuid())
+  title           String
+  description     String?               @db.Text
+  scheduledAt     DateTime
+  durationMinutes Int
+  status          PotcastsEpisodeStatus @default(SCHEDULED)
+  hostUserId      String?
+  host            User?                 @relation("PotcastsEpisodeHost", fields: [hostUserId], references: [id], onDelete: Restrict)
+  createdById     String
+  createdBy       User                  @relation("PotcastsEpisodeCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  cancelledAt     DateTime?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  audits          PotcastsEpisodeAudit[]
+  notices         PotcastsEpisodeNotice[]
+  guestIdentities PotcastsGuestIdentity[]
+  guestInvitations PotcastsInvitation[]
+  joinRequests    PotcastsJoinRequest[]
+  liveSession     PotcastsLiveSession?
+  recording       PotcastsRecording?
+  broadcast       PotcastsBroadcast?
+
+  @@index([status, scheduledAt])
+  @@index([hostUserId])
+  @@map("potcasts_episodes")
+}
+
+model PotcastsEpisodeAudit {
+  id             String                @id @default(uuid())
+  episodeId      String
+  episode        PotcastsEpisode       @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  actorUserId    String
+  actor          User                  @relation("PotcastsEpisodeAuditor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  action         String
+  previousStatus PotcastsEpisodeStatus
+  newStatus      PotcastsEpisodeStatus
+  reason         String?               @db.Text
+  metadata       Json?
+  createdAt      DateTime              @default(now())
+
+  @@index([episodeId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@map("potcasts_episode_audits")
+}
+
+// In-app notice for the assigned host. Email is still not specified.
+model PotcastsEpisodeNotice {
+  id        String          @id @default(uuid())
+  userId    String
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  episodeId String
+  episode   PotcastsEpisode @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  kind      String
+  message   String          @db.Text
+  readAt    DateTime?
+  createdAt DateTime        @default(now())
+
+  @@index([userId, createdAt])
+  @@map("potcasts_episode_notices")
+}
+
+// PC-M03. External guests are not User rows. Consent is PC-M04.
+enum PotcastsGuestKind {
+  REGISTERED
+  EXTERNAL
+}
+
+enum PotcastsInvitationKind {
+  LINK
+  ADMIN_ASSIGNMENT
+}
+
+enum PotcastsJoinStatus {
+  WAITING
+  APPROVED
+  REJECTED
+}
+
+enum PotcastsApproverKind {
+  HOST
+  ADMIN
+}
+
+model PotcastsGuestIdentity {
+  id           String             @id @default(uuid())
+  episodeId    String
+  episode      PotcastsEpisode    @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+  kind         PotcastsGuestKind
+  userId       String?
+  user         User?              @relation("PotcastsGuestUser", fields: [userId], references: [id], onDelete: Restrict)
+  displayName  String
+  contactEmail String?
+  createdAt    DateTime           @default(now())
+  invitation   PotcastsInvitation?
+  joinRequest  PotcastsJoinRequest?
+  session      PotcastsGuestSession?
+
+  @@index([episodeId, createdAt])
+  @@map("potcasts_guest_identities")
+}
+
+model PotcastsInvitation {
+  id              String                 @id @default(uuid())
+  episodeId       String
+  episode         PotcastsEpisode        @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+  guestIdentityId String?                @unique
+  guestIdentity   PotcastsGuestIdentity? @relation(fields: [guestIdentityId], references: [id], onDelete: Restrict)
+  kind            PotcastsInvitationKind
+  boundUserId     String?
+  tokenHash       String                 @unique
+  expiresAt       DateTime
+  acceptedAt      DateTime?
+  revokedAt       DateTime?
+  createdById     String
+  createdBy       User                   @relation("PotcastsInvitationCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt       DateTime               @default(now())
+  joinRequest     PotcastsJoinRequest?
+
+  @@index([episodeId, createdAt])
+  @@map("potcasts_invitations")
+}
+
+model PotcastsJoinRequest {
+  id              String               @id @default(uuid())
+  episodeId       String
+  episode         PotcastsEpisode      @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+  guestIdentityId String               @unique
+  guestIdentity   PotcastsGuestIdentity @relation(fields: [guestIdentityId], references: [id], onDelete: Restrict)
+  invitationId    String               @unique
+  invitation      PotcastsInvitation   @relation(fields: [invitationId], references: [id], onDelete: Restrict)
+  status          PotcastsJoinStatus   @default(WAITING)
+  approverUserId  String?
+  approver        User?                @relation("PotcastsJoinApprover", fields: [approverUserId], references: [id], onDelete: Restrict)
+  approverKind    PotcastsApproverKind?
+  reason          String?              @db.Text
+  decidedAt       DateTime?
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  @@index([episodeId, status])
+  @@map("potcasts_join_requests")
+}
+
+model PotcastsGuestSession {
+  id              String                @id @default(uuid())
+  guestIdentityId String                @unique
+  guestIdentity   PotcastsGuestIdentity @relation(fields: [guestIdentityId], references: [id], onDelete: Cascade)
+  tokenHash       String                @unique
+  expiresAt       DateTime
+  createdAt       DateTime              @default(now())
+
+  @@map("potcasts_guest_sessions")
+}
+
+// PC-M04. Separate from episode SCHEDULED/CANCELLED. No recording state.
+enum PotcastsLiveSessionStatus {
+  PREPARING
+  READY
+  LIVE
+  ENDED
+  INTERRUPTED
+}
+
+enum PotcastsConsentParticipant {
+  HOST
+  REGISTERED_GUEST
+  EXTERNAL_GUEST
+}
+
+model PotcastsLiveSession {
+  id              String                    @id @default(uuid())
+  episodeId       String                    @unique
+  episode         PotcastsEpisode           @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+  status          PotcastsLiveSessionStatus @default(PREPARING)
+  livekitRoomName String?                   @unique
+  startedAt       DateTime?
+  endedAt         DateTime?
+  createdAt       DateTime                  @default(now())
+  updatedAt       DateTime                  @updatedAt
+  consents        PotcastsConsent[]
+  recording       PotcastsRecording?
+  broadcast       PotcastsBroadcast?
+
+  @@index([status, createdAt])
+  @@map("potcasts_live_sessions")
+}
+
+model PotcastsConsent {
+  id              String                     @id @default(uuid())
+  sessionId       String
+  session         PotcastsLiveSession        @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  participantKey  String
+  participantKind PotcastsConsentParticipant
+  consentVersion  String
+  acceptedAt      DateTime                   @default(now())
+
+  @@unique([sessionId, participantKey, consentVersion])
+  @@index([sessionId, consentVersion])
+  @@map("potcasts_consents")
+}
+
+// PC-M05. Processing and publication are not episode status and not live-session status.
+enum PotcastsRecordingProcessingStatus {
+  PENDING
+  STARTING
+  RECORDING
+  STOPPING
+  COMPLETE
+  FAILED
+  ABORTED
+}
+
+enum PotcastsReplayPublication {
+  UNPUBLISHED
+  PUBLIC
+  RESTRICTED
+}
+
+model PotcastsRecording {
+  id               String                             @id @default(uuid())
+  sessionId        String                             @unique
+  session          PotcastsLiveSession                @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  episodeId        String                             @unique
+  episode          PotcastsEpisode                    @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+  processingStatus PotcastsRecordingProcessingStatus  @default(PENDING)
+  publication      PotcastsReplayPublication          @default(UNPUBLISHED)
+  egressId         String?                            @unique
+  objectKey        String?
+  failureReason    String?                            @db.Text
+  attemptCount     Int                                @default(0)
+  interrupted      Boolean                            @default(false)
+  startedAt        DateTime?
+  completedAt      DateTime?
+  publishedAt      DateTime?
+  publishedById    String?
+  publishedBy      User?                              @relation("PotcastsRecordingPublisher", fields: [publishedById], references: [id], onDelete: Restrict)
+  createdAt        DateTime                           @default(now())
+  updatedAt        DateTime                           @updatedAt
+  events           PotcastsRecordingEvent[]
+
+  @@index([processingStatus, createdAt])
+  @@map("potcasts_recordings")
+}
+
+model PotcastsRecordingEvent {
+  id          String            @id @default(uuid())
+  recordingId String
+  recording   PotcastsRecording @relation(fields: [recordingId], references: [id], onDelete: Cascade)
+  eventId     String            @unique
+  kind        String
+  createdAt   DateTime          @default(now())
+
+  @@index([recordingId, createdAt])
+  @@map("potcasts_recording_events")
+}
+
+// PC-M06. Stream status is not recording status and not live-session status.
+// The participant cap stays 2. This table does not raise it.
+enum PotcastsBroadcastStatus {
+  PENDING
+  STARTING
+  LIVE
+  STOPPING
+  ENDED
+  FAILED
+  INTERRUPTED
+}
+
+model PotcastsBroadcast {
+  id            String                   @id @default(uuid())
+  sessionId     String                   @unique
+  session       PotcastsLiveSession      @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  episodeId     String                   @unique
+  episode       PotcastsEpisode          @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+  status        PotcastsBroadcastStatus  @default(PENDING)
+  egressId      String?                  @unique
+  playlistKey   String?
+  failureReason String?                  @db.Text
+  attemptCount  Int                      @default(0)
+  startedAt     DateTime?
+  endedAt       DateTime?
+  createdAt     DateTime                 @default(now())
+  updatedAt     DateTime                 @updatedAt
+  events        PotcastsBroadcastEvent[]
+
+  @@index([status, createdAt])
+  @@map("potcasts_broadcasts")
+}
+
+model PotcastsBroadcastEvent {
+  id          String            @id @default(uuid())
+  broadcastId String
+  broadcast   PotcastsBroadcast @relation(fields: [broadcastId], references: [id], onDelete: Cascade)
+  eventId     String            @unique
+  kind        String
+  createdAt   DateTime          @default(now())
+
+  @@index([broadcastId, createdAt])
+  @@map("potcasts_broadcast_events")
 }
