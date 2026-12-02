@@ -92,6 +92,8 @@ describe('PC-M01 audition API', { concurrency: 1 }, () => {
       [...applications.values()].filter((row) => row.applicantId === applicantId) as never;
     PotcastsAuditionRepository.listNotices = async (userId) =>
       notices.filter((row) => row.userId === userId) as never;
+    PotcastsAuditionRepository.listForAdmin = async (status) =>
+      [...applications.values()].filter((row) => !status || row.status === status) as never;
     PotcastsAuditionRepository.hasEligibility = async (userId) => eligibleUser === userId;
     PotcastsAuditionRepository.create = async (input) => {
       const row = {
@@ -361,6 +363,23 @@ describe('PC-M01 audition API', { concurrency: 1 }, () => {
       url: '/api/v1/potcasts/auditions/notices',
       headers: { authorization: `Bearer ${creator}` },
     });
+    assert.equal(Array.isArray(note.json().data), true);
     assert.equal(note.json().data[0].kind, 'APPROVE');
+  });
+
+  it('returns the admin audition list as an array and still rejects a creator', async () => {
+    const listed = await app.inject({
+      method: 'GET',
+      url: '/api/v1/potcasts/admin/auditions',
+      headers: { authorization: `Bearer ${token(ADMIN, Role.ADMIN)}` },
+    });
+    assert.equal(listed.statusCode, 200);
+    assert.equal(Array.isArray(listed.json().data), true);
+    const denied = await app.inject({
+      method: 'GET',
+      url: '/api/v1/potcasts/admin/auditions',
+      headers: { authorization: `Bearer ${token(CREATOR, Role.CREATOR)}` },
+    });
+    assert.equal(denied.statusCode, 403);
   });
 });

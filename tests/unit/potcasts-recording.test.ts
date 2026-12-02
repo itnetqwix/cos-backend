@@ -231,6 +231,22 @@ describe('PC-M05 recording and replay', { concurrency: 1 }, () => {
     return app.jwt.sign({ id, email: `${id.slice(0, 8)}@example.com`, role });
   }
 
+  it('returns null when an episode has no recording and still rejects a creator', async () => {
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/v1/potcasts/admin/episodes/${EPISODE}/recording`,
+      headers: { authorization: `Bearer ${bearer(ADMIN, Role.ADMIN)}` },
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().data, null);
+    const denied = await app.inject({
+      method: 'GET',
+      url: `/api/v1/potcasts/admin/episodes/${EPISODE}/recording`,
+      headers: { authorization: `Bearer ${bearer(CREATOR, Role.CREATOR)}` },
+    });
+    assert.equal(denied.statusCode, 403);
+  });
+
   it('starts one egress job when the session goes live and does not start another', async () => {
     const first = await PotcastsRecordingService.onSessionLive({
       sessionId: SESSION,
