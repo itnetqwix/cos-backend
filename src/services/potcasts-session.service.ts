@@ -146,13 +146,21 @@ export class PotcastsSessionService {
   ) {
     const consent = currentConsent();
     if (!consent.supplied) {
-      throw new ValidationError('Consent wording has not been supplied for this version');
+      throw new ValidationError(
+        `Consent wording has not been supplied for version ${consent.version}`,
+      );
     }
     if (claimedVersion !== consent.version) {
       throw new ValidationError('Consent version is not current');
     }
     const episode = await requireScheduledEpisode(episodeId);
     const guest = await requireApprovedGuest(episodeId);
+    const existing = await PotcastsSessionRepository.findByEpisode(episodeId);
+    if (!existing) {
+      throw new ConflictError(
+        'The host must prepare the session before consent can be recorded',
+      );
+    }
     const session = await this.get(episodeId);
     if (session.status === PotcastsLiveSessionStatus.ENDED) {
       throw new ConflictError('This session has ended');
