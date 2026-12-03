@@ -98,6 +98,25 @@ export class PotcastsGuestRepository {
     return prisma.potcastsInvitation.findUnique({ where: { tokenHash } });
   }
 
+  static findInvitationPreview(tokenHash: string) {
+    return prisma.potcastsInvitation.findUnique({
+      where: { tokenHash },
+      include: {
+        episode: {
+          select: { id: true, title: true, scheduledAt: true, status: true },
+        },
+        joinRequest: {
+          select: {
+            id: true,
+            status: true,
+            reason: true,
+            guestIdentity: { select: { displayName: true } },
+          },
+        },
+      },
+    });
+  }
+
   static listForEpisode(episodeId: string) {
     return prisma.potcastsInvitation.findMany({
       where: { episodeId },
@@ -106,6 +125,8 @@ export class PotcastsGuestRepository {
         id: true,
         kind: true,
         boundUserId: true,
+        inviteEmail: true,
+        displayName: true,
         expiresAt: true,
         acceptedAt: true,
         revokedAt: true,

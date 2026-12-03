@@ -41,6 +41,21 @@ export async function registerPotcastsGuestRoutes(
     PotcastsInvitationController.lookup,
   );
   fastify.post(
+    '/potcasts/join/preview',
+    { schema: ok('Invitation loaded') },
+    PotcastsInvitationController.preview,
+  );
+  fastify.get(
+    '/potcasts/admin/episodes/:episodeId/host',
+    { preHandler: admin, schema: ok('Host invitations loaded') },
+    PotcastsInvitationController.listHost,
+  );
+  fastify.get(
+    '/potcasts/host/assignments',
+    { preHandler: signedIn, schema: ok('Host assignments loaded') },
+    PotcastsInvitationController.hostAssignments,
+  );
+  fastify.post(
     '/potcasts/admin/episodes/:episodeId/host-invitations',
     { preHandler: admin, schema: ok('Invitation created') },
     PotcastsInvitationController.inviteHost,

@@ -36,6 +36,32 @@ export class PotcastsInvitationController {
     );
   }
 
+  static async preview(request: FastifyRequest, reply: FastifyReply) {
+    const body = parsed(z.object({ token: z.string().min(20) }), request.body);
+    return sendSuccess(
+      reply,
+      await PotcastsInvitationService.preview(body.token),
+      'Invitation loaded',
+    );
+  }
+
+  static async listHost(request: FastifyRequest, reply: FastifyReply) {
+    const { episodeId } = request.params as { episodeId: string };
+    return sendSuccess(
+      reply,
+      await PotcastsInvitationService.listHost(episodeId),
+      'Host invitations loaded',
+    );
+  }
+
+  static async hostAssignments(request: FastifyRequest, reply: FastifyReply) {
+    return sendSuccess(
+      reply,
+      await PotcastsInvitationService.hostAssignments(actor(request).id),
+      'Host assignments loaded',
+    );
+  }
+
   static async inviteHost(request: FastifyRequest, reply: FastifyReply) {
     const body = parsed(inviteSchema, request.body);
     const { episodeId } = request.params as { episodeId: string };

@@ -143,6 +143,103 @@ export class PotcastsInvitationRepository {
     return prisma.potcastsHostInvitation.findUnique({ where: { tokenHash } });
   }
 
+  static findHostPreview(tokenHash: string) {
+    return prisma.potcastsHostInvitation.findUnique({
+      where: { tokenHash },
+      include: {
+        episode: {
+          select: { id: true, title: true, scheduledAt: true, status: true },
+        },
+        joinRequest: {
+          select: {
+            id: true,
+            status: true,
+            reason: true,
+            hostIdentity: { select: { displayName: true } },
+          },
+        },
+      },
+    });
+  }
+
+  static listHostInvitations(episodeId: string) {
+    return prisma.potcastsHostInvitation.findMany({
+      where: { episodeId },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        kind: true,
+        boundUserId: true,
+        inviteEmail: true,
+        displayName: true,
+        expiresAt: true,
+        acceptedAt: true,
+        revokedAt: true,
+        rotatedAt: true,
+        createdAt: true,
+      },
+    });
+  }
+
+  static findActiveHostJoin(episodeId: string) {
+    return prisma.potcastsHostJoinRequest.findFirst({
+      where: {
+        episodeId,
+        status: { in: [PotcastsJoinStatus.WAITING, PotcastsJoinStatus.APPROVED] },
+      },
+      include: {
+        hostIdentity: { select: { displayName: true, kind: true, userId: true } },
+      },
+    });
+  }
+
+  static listHostAssignments(userId: string) {
+    return prisma.potcastsHostInvitation.findMany({
+      where: { boundUserId: userId },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        episodeId: true,
+        displayName: true,
+        expiresAt: true,
+        acceptedAt: true,
+        revokedAt: true,
+        episode: {
+          select: { id: true, title: true, scheduledAt: true, status: true },
+        },
+        joinRequest: { select: { id: true, status: true, reason: true } },
+      },
+    });
+  }
+
+  static listLegacyHostEpisodes(userId: string) {
+    return prisma.potcastsEpisode.findMany({
+      where: { hostUserId: userId },
+      orderBy: { scheduledAt: 'desc' },
+      select: { id: true, title: true, scheduledAt: true, status: true },
+    });
+  }
+
+  static findHostJoinByInvitation(invitationId: string) {
+    return prisma.potcastsHostJoinRequest.findUnique({
+      where: { invitationId },
+      include: {
+        hostIdentity: true,
+        episode: {
+          select: { id: true, title: true, scheduledAt: true, status: true },
+        },
+      },
+    });
+  }
+
+  static replaceHostSession(hostIdentityId: string, tokenHash: string, expiresAt: Date) {
+    return prisma.potcastsHostSession.upsert({
+      where: { hostIdentityId },
+      update: { tokenHash, expiresAt },
+      create: { hostIdentityId, tokenHash, expiresAt },
+    });
+  }
+
   static findHostForEpisode(id: string, episodeId: string) {
     return prisma.potcastsHostInvitation.findFirst({ where: { id, episodeId } });
   }
@@ -185,7 +282,11 @@ export class PotcastsInvitationRepository {
         hostIdentity: {
           include: {
             joinRequest: {
-              include: { episode: { select: { id: true, title: true, status: true } } },
+              include: {
+                episode: {
+                  select: { id: true, title: true, scheduledAt: true, status: true },
+                },
+              },
             },
           },
         },
@@ -249,7 +350,9 @@ export class PotcastsInvitationRepository {
         },
         include: {
           hostIdentity: true,
-          episode: { select: { id: true, title: true, status: true } },
+          episode: {
+            select: { id: true, title: true, scheduledAt: true, status: true },
+          },
         },
       });
       await tx.potcastsHostSession.create({
