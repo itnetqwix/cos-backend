@@ -5,6 +5,7 @@ import {
 } from '@prisma/client';
 import { env } from '../config/env.js';
 import { PotcastsGuestRepository } from '../repositories/potcasts-guest.repository.js';
+import { PotcastsInvitationRepository } from '../repositories/potcasts-invitation.repository.js';
 import { PotcastsSessionRepository } from '../repositories/potcasts-session.repository.js';
 import {
   hashInvitationToken,
@@ -54,8 +55,40 @@ async function requireScheduledEpisode(episodeId: string) {
   if (!episode) throw new NotFoundError('Episode not found');
   if (episode.status !== 'SCHEDULED')
     throw new ConflictError('This episode is not scheduled');
-  if (!episode.hostUserId) throw new ConflictError('This episode has no host');
   return episode;
+}
+
+type ReadyHost =
+  | { mode: 'legacy'; userId: string }
+  | {
+      mode: 'approved';
+      identityId: string;
+      userId: string | null;
+      displayName: string;
+    };
+
+function hostParticipantKey(host: ReadyHost) {
+  if (host.mode === 'legacy' || host.userId) return hostKey(host.userId as string);
+  return `host-identity:${host.identityId}`;
+}
+
+async function requireReadyHost(episode: {
+  id: string;
+  hostUserId: string | null;
+}): Promise<ReadyHost> {
+  const approved = await PotcastsSessionRepository.findApprovedHost(episode.id);
+  if (approved) {
+    return {
+      mode: 'approved',
+      identityId: approved.hostIdentity.id,
+      userId: approved.hostIdentity.userId,
+      displayName: approved.hostIdentity.displayName,
+    };
+  }
+  const pending = await PotcastsSessionRepository.findPendingHost(episode.id);
+  if (pending) throw new ConflictError('The host has not been approved');
+  if (episode.hostUserId) return { mode: 'legacy', userId: episode.hostUserId };
+  throw new ConflictError('This episode has no host');
 }
 
 async function requireApprovedGuest(episodeId: string) {
@@ -82,7 +115,8 @@ export class PotcastsSessionService {
 
   static async prepare(actor: Actor, episodeId: string) {
     const episode = await requireScheduledEpisode(episodeId);
-    if (actor.role !== Role.ADMIN && actor.id !== episode.hostUserId) {
+    const host = await requireReadyHost(episode);
+    if (actor.role !== Role.ADMIN && actor.id !== host.userId) {
       throw new ForbiddenError('You cannot prepare this session');
     }
     await requireApprovedGuest(episodeId);
@@ -108,6 +142,7 @@ export class PotcastsSessionService {
     claimedVersion: string,
     actor: Actor | null,
     guestSessionToken: string | null,
+    hostSessionToken: string | null = null,
   ) {
     const consent = currentConsent();
     if (!consent.supplied) {
@@ -122,7 +157,14 @@ export class PotcastsSessionService {
     if (session.status === PotcastsLiveSessionStatus.ENDED) {
       throw new ConflictError('This session has ended');
     }
-    const who = await this.participant(episode, guest, actor, guestSessionToken);
+    const host = await requireReadyHost(episode);
+    const who = await this.participant(
+      episode,
+      guest,
+      actor,
+      guestSessionToken,
+      hostSessionToken,
+    );
     await PotcastsSessionRepository.acceptConsent({
       sessionId: session.id,
       participantKey: who.key,
@@ -131,11 +173,8 @@ export class PotcastsSessionService {
     });
     const fresh = await this.get(episodeId);
     const ready =
-      hasConsent(
-        fresh.consents,
-        hostKey(episode.hostUserId as string),
-        consent.version,
-      ) && hasConsent(fresh.consents, guestKey(guest.guestIdentityId), consent.version);
+      hasConsent(fresh.consents, hostParticipantKey(host), consent.version) &&
+      hasConsent(fresh.consents, guestKey(guest.guestIdentityId), consent.version);
     if (
       ready &&
       (fresh.status === PotcastsLiveSessionStatus.PREPARING ||
@@ -160,20 +199,22 @@ export class PotcastsSessionService {
     return this.get(episodeId);
   }
 
-  static async start(actor: Actor, episodeId: string) {
+  static async start(
+    actor: Actor | null,
+    episodeId: string,
+    hostSessionToken: string | null = null,
+  ) {
     const episode = await requireScheduledEpisode(episodeId);
-    if (actor.role !== Role.ADMIN && actor.id !== episode.hostUserId) {
+    const host = await requireReadyHost(episode);
+    if (!(await this.hostMayControl(actor, host, hostSessionToken))) {
       throw new ForbiddenError('You cannot start this session');
     }
     const guest = await requireApprovedGuest(episodeId);
     const session = await this.get(episodeId);
     const consent = currentConsent();
     const ready =
-      hasConsent(
-        session.consents,
-        hostKey(episode.hostUserId as string),
-        consent.version,
-      ) && hasConsent(session.consents, guestKey(guest.guestIdentityId), consent.version);
+      hasConsent(session.consents, hostParticipantKey(host), consent.version) &&
+      hasConsent(session.consents, guestKey(guest.guestIdentityId), consent.version);
     if (!ready || session.status !== PotcastsLiveSessionStatus.READY) {
       throw new ConflictError(
         'Both participants must accept the current consent text first',
@@ -207,8 +248,12 @@ export class PotcastsSessionService {
     return this.get(episodeId);
   }
 
-  static async end(actor: Actor, episodeId: string) {
-    await this.authorizeControl(actor, episodeId);
+  static async end(
+    actor: Actor | null,
+    episodeId: string,
+    hostSessionToken: string | null = null,
+  ) {
+    await this.authorizeControl(actor, episodeId, hostSessionToken);
     return this.finish(episodeId, PotcastsLiveSessionStatus.ENDED, [
       PotcastsLiveSessionStatus.LIVE,
       PotcastsLiveSessionStatus.READY,
@@ -216,8 +261,12 @@ export class PotcastsSessionService {
     ]);
   }
 
-  static async interrupt(actor: Actor, episodeId: string) {
-    await this.authorizeControl(actor, episodeId);
+  static async interrupt(
+    actor: Actor | null,
+    episodeId: string,
+    hostSessionToken: string | null = null,
+  ) {
+    await this.authorizeControl(actor, episodeId, hostSessionToken);
     return this.finish(episodeId, PotcastsLiveSessionStatus.INTERRUPTED, [
       PotcastsLiveSessionStatus.LIVE,
     ]);
@@ -227,8 +276,10 @@ export class PotcastsSessionService {
     episodeId: string,
     actor: Actor | null,
     guestSessionToken: string | null,
+    hostSessionToken: string | null = null,
   ) {
     const episode = await requireScheduledEpisode(episodeId);
+    await requireReadyHost(episode);
     const guest = await requireApprovedGuest(episodeId);
     const session = await this.get(episodeId);
     if (session.status !== PotcastsLiveSessionStatus.LIVE || !session.livekitRoomName) {
@@ -237,7 +288,13 @@ export class PotcastsSessionService {
     if (!session.livekitRoomName.startsWith('pc_')) {
       throw new ConflictError('Session room is not a POTCasts room');
     }
-    const who = await this.participant(episode, guest, actor, guestSessionToken);
+    const who = await this.participant(
+      episode,
+      guest,
+      actor,
+      guestSessionToken,
+      hostSessionToken,
+    );
     const consent = currentConsent();
     if (!hasConsent(session.consents, who.key, consent.version)) {
       throw new ForbiddenError('Current consent is required before a live token');
@@ -254,10 +311,33 @@ export class PotcastsSessionService {
     };
   }
 
-  private static async authorizeControl(actor: Actor, episodeId: string) {
+  private static async hostMayControl(
+    actor: Actor | null,
+    host: ReadyHost,
+    hostSessionToken: string | null,
+  ) {
+    if (actor?.role === Role.ADMIN) return true;
+    if (actor && host.userId && actor.id === host.userId) return true;
+    if (!hostSessionToken || host.mode !== 'approved') return false;
+    const tokenHash = hashInvitationToken(hostSessionToken.trim());
+    const session = await PotcastsInvitationRepository.findHostJoinBySession(tokenHash);
+    return Boolean(
+      session &&
+      invitationTokenHashesMatch(session.tokenHash, tokenHash) &&
+      session.hostIdentity.id === host.identityId &&
+      session.expiresAt.getTime() > Date.now(),
+    );
+  }
+
+  private static async authorizeControl(
+    actor: Actor | null,
+    episodeId: string,
+    hostSessionToken: string | null,
+  ) {
     const episode = await PotcastsSessionRepository.findEpisode(episodeId);
     if (!episode) throw new NotFoundError('Episode not found');
-    if (actor.role !== Role.ADMIN && actor.id !== episode.hostUserId) {
+    const host = await requireReadyHost(episode);
+    if (!(await this.hostMayControl(actor, host, hostSessionToken))) {
       throw new ForbiddenError('You cannot change this session');
     }
   }
@@ -290,7 +370,7 @@ export class PotcastsSessionService {
   }
 
   private static async participant(
-    episode: { hostUserId: string | null },
+    episode: { id: string; hostUserId: string | null },
     guest: {
       guestIdentityId: string;
       guestIdentity: {
@@ -302,7 +382,18 @@ export class PotcastsSessionService {
     },
     actor: Actor | null,
     guestSessionToken: string | null,
+    hostSessionToken: string | null,
   ) {
+    const host = await requireReadyHost(episode);
+    if (hostSessionToken) {
+      const allowed = await this.hostMayControl(null, host, hostSessionToken);
+      if (!allowed) throw new ForbiddenError('Host session is not valid');
+      return {
+        key: hostParticipantKey(host),
+        name: host.mode === 'approved' ? host.displayName : 'Host',
+        kind: PotcastsConsentParticipant.HOST,
+      };
+    }
     if (guestSessionToken) {
       const tokenHash = hashInvitationToken(guestSessionToken.trim());
       const session = await PotcastsGuestRepository.findJoinBySession(tokenHash);
@@ -325,10 +416,10 @@ export class PotcastsSessionService {
       };
     }
     if (!actor) throw new ForbiddenError('Authentication is required');
-    if (actor.id === episode.hostUserId) {
+    if (host.userId && actor.id === host.userId) {
       return {
-        key: hostKey(actor.id),
-        name: 'Host',
+        key: hostParticipantKey(host),
+        name: host.mode === 'approved' ? host.displayName : 'Host',
         kind: PotcastsConsentParticipant.HOST,
       };
     }

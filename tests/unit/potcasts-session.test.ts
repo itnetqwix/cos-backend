@@ -278,6 +278,8 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
     });
     PotcastsSessionRepository.findEpisode = async () =>
       ({ id: EPISODE, title: 'Pilot', status: episodeStatus, hostUserId: HOST }) as never;
+    PotcastsSessionRepository.findApprovedHost = async () => null;
+    PotcastsSessionRepository.findPendingHost = async () => null;
     PotcastsSessionRepository.findApprovedGuest = async () =>
       ({
         guestIdentityId: GUEST_ID,

@@ -1,9 +1,12 @@
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { Role } from '@prisma/client';
+import { AccountStatus, Role, TesterStatus } from '@prisma/client';
 import { FastifyInstance } from 'fastify';
 import { buildApp } from '../../src/app.js';
 import { PotcastsGuestRepository } from '../../src/repositories/potcasts-guest.repository.js';
+import { PotcastsInvitationRepository } from '../../src/repositories/potcasts-invitation.repository.js';
+import { EmailService } from '../../src/services/email/email.service.js';
+import { setPotcastsInvitationTokenFactory } from '../../src/services/potcasts-invitation.service.js';
 import { ConflictError } from '../../src/utils/response.js';
 
 const ADMIN = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -15,11 +18,33 @@ const EPISODE = '11111111-1111-4111-8111-111111111111';
 describe('PC-M03 guest join', { concurrency: 1 }, () => {
   let app: FastifyInstance;
   let episodeStatus = 'SCHEDULED';
-  const users = new Map<string, { id: string; name: string; email: string; role: Role }>([
-    [REGISTERED, { id: REGISTERED, name: 'Reg', email: 'reg@example.com', role: Role.CREATOR }],
+  const users = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      email: string;
+      role: Role;
+      accountStatus: AccountStatus;
+      testerStatus: TesterStatus;
+    }
+  >([
+    [
+      REGISTERED,
+      {
+        id: REGISTERED,
+        name: 'Reg',
+        email: 'reg@example.com',
+        role: Role.CREATOR,
+        accountStatus: AccountStatus.ACTIVE,
+        testerStatus: TesterStatus.NOT_VERIFIED,
+      },
+    ],
   ]);
   const invitations: Record<string, unknown>[] = [];
   const joins: Record<string, unknown>[] = [];
+  const issued: string[] = [];
+  const sent: string[] = [];
   let userInserts = 0;
 
   before(async () => {
@@ -55,7 +80,13 @@ describe('PC-M03 guest join', { concurrency: 1 }, () => {
         throw new ConflictError('This invitation can no longer be used');
       }
       invite.acceptedAt = new Date();
-      const identity = { id: `guest-${joins.length + 1}`, ...input, userInserts };
+      const storedName = typeof invite.displayName === 'string' ? invite.displayName.trim() : '';
+      const identity = {
+        id: `guest-${joins.length + 1}`,
+        ...input,
+        displayName: storedName || input.displayName,
+        userInserts,
+      };
       const join = {
         id: `join-${joins.length + 1}`,
         status: 'WAITING',
@@ -90,10 +121,33 @@ describe('PC-M03 guest join', { concurrency: 1 }, () => {
     };
     PotcastsGuestRepository.listHostWaiting = async (hostUserId) =>
       (hostUserId === HOST ? joins.filter((row) => row.status === 'WAITING') : []) as never;
+    PotcastsInvitationRepository.findUserById = async (id) => users.get(id) ?? null;
+    PotcastsInvitationRepository.findUsersByEmail = async (email) =>
+      [...users.values()].filter((user) => user.email.toLowerCase() === email);
+    PotcastsInvitationRepository.occupants = async () => [
+      { seat: 'HOST', userId: HOST, email: 'host@example.com', source: 'legacy-host' },
+    ];
+    PotcastsInvitationRepository.recordNotice = async () => undefined;
+    PotcastsInvitationRepository.findHostByHash = async () => null;
+    setPotcastsInvitationTokenFactory(() => {
+      const value = `guest-token-${issued.length + 1}-${'b'.repeat(24)}`;
+      issued.push(value);
+      return value;
+    });
+    EmailService.setProvider({
+      name: 'test',
+      isConfigured: () => true,
+      async sendEmail(options) {
+        sent.push(options.text);
+        return { delivered: true, provider: 'test' };
+      },
+    });
     app = await buildApp();
   });
 
   after(async () => {
+    setPotcastsInvitationTokenFactory(null);
+    EmailService.setProvider(null);
     await app.close();
   });
 
@@ -107,7 +161,7 @@ describe('PC-M03 guest join', { concurrency: 1 }, () => {
       method: 'POST',
       url: `/api/v1/potcasts/admin/episodes/${EPISODE}/guest-invitations`,
       headers: { authorization: `Bearer ${token(OTHER, Role.CREATOR)}` },
-      payload: { kind: 'external' },
+      payload: { displayName: 'Ada', email: 'ada@example.com' },
     });
     assert.equal(created.statusCode, 403);
 
@@ -115,12 +169,14 @@ describe('PC-M03 guest join', { concurrency: 1 }, () => {
       method: 'POST',
       url: `/api/v1/potcasts/admin/episodes/${EPISODE}/guest-invitations`,
       headers: { authorization: `Bearer ${admin}` },
-      payload: { kind: 'external' },
+      payload: { displayName: 'Ada', email: 'ada@example.com' },
     });
     assert.equal(external.statusCode, 201);
-    const externalToken = external.json().data.token as string;
-    assert.equal(external.json().data.tokenHash, undefined);
-    assert.match(external.json().data.joinPath, /^\/potcasts\/join\?token=/);
+    const externalToken = issued.at(-1) as string;
+    assert.equal(external.json().data.token, undefined);
+    assert.equal(external.json().data.joinPath, undefined);
+    assert.equal(JSON.stringify(external.json()).includes(externalToken), false);
+    assert.equal(sent.at(-1)?.includes(externalToken), true);
 
     const expired = invitations[0];
     expired.expiresAt = new Date(Date.now() - 1000);
@@ -152,6 +208,8 @@ describe('PC-M03 guest join', { concurrency: 1 }, () => {
     });
     assert.equal(joined.statusCode, 201);
     assert.equal(joined.json().data.join.status, 'WAITING');
+    assert.equal(joined.json().data.join.guestIdentity.displayName, 'Ada');
+    assert.equal(invitations[0]?.displayName, 'Ada');
     const session = joined.json().data.sessionToken as string;
     assert.equal(userInserts, 0);
 
@@ -179,7 +237,7 @@ describe('PC-M03 guest join', { concurrency: 1 }, () => {
       method: 'POST',
       url: `/api/v1/potcasts/admin/episodes/${EPISODE}/guest-invitations`,
       headers: { authorization: `Bearer ${admin}` },
-      payload: { kind: 'external' },
+      payload: { displayName: 'Ada', email: 'ada@example.com' },
     });
     assert.equal(duplicateInvite.statusCode, 409);
 
@@ -220,10 +278,11 @@ describe('PC-M03 guest join', { concurrency: 1 }, () => {
       method: 'POST',
       url: `/api/v1/potcasts/admin/episodes/${EPISODE}/guest-invitations`,
       headers: { authorization: `Bearer ${admin}` },
-      payload: { kind: 'registered', userId: REGISTERED },
+      payload: { userId: REGISTERED },
     });
     assert.equal(registered.statusCode, 201);
-    const raw = registered.json().data.token as string;
+    const raw = issued.at(-1) as string;
+    assert.equal(JSON.stringify(registered.json()).includes(raw), false);
     const anon = await app.inject({
       method: 'POST',
       url: '/api/v1/potcasts/guest/join',
@@ -253,7 +312,7 @@ describe('PC-M03 guest join', { concurrency: 1 }, () => {
       method: 'POST',
       url: `/api/v1/potcasts/admin/episodes/${EPISODE}/guest-invitations`,
       headers: { authorization: `Bearer ${admin}` },
-      payload: { kind: 'external' },
+      payload: { displayName: 'Ada', email: 'ada@example.com' },
     });
     assert.equal(blocked.statusCode, 409);
   });

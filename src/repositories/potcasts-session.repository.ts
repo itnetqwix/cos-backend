@@ -25,6 +25,20 @@ export class PotcastsSessionRepository {
     });
   }
 
+  static findApprovedHost(episodeId: string) {
+    return prisma.potcastsHostJoinRequest.findFirst({
+      where: { episodeId, status: 'APPROVED' },
+      include: { hostIdentity: true },
+    });
+  }
+
+  static findPendingHost(episodeId: string) {
+    return prisma.potcastsHostJoinRequest.findFirst({
+      where: { episodeId, status: 'WAITING' },
+      select: { id: true },
+    });
+  }
+
   static findByEpisode(episodeId: string) {
     return prisma.potcastsLiveSession.findUnique({
       where: { episodeId },

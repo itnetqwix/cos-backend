@@ -1,6 +1,7 @@
 import { FastifyInstance, FastifySchema } from 'fastify';
 import { Role } from '@prisma/client';
 import { PotcastsGuestController } from '../controllers/potcasts-guest.controller.js';
+import { PotcastsInvitationController } from '../controllers/potcasts-invitation.controller.js';
 import { authenticateOptional, authorizeRoles } from '../middleware/auth.middleware.js';
 import { swaggerErrorEnvelope, swaggerSuccessEnvelope } from '../schemas/auth.schema.js';
 
@@ -21,6 +22,7 @@ function ok(message: string, dataSchema?: Record<string, unknown>): FastifySchem
       403: swaggerErrorEnvelope('Forbidden'),
       404: swaggerErrorEnvelope('Not found'),
       409: swaggerErrorEnvelope('Conflict'),
+      503: swaggerErrorEnvelope('Unavailable'),
     },
   };
 }
@@ -33,6 +35,31 @@ export async function registerPotcastsGuestRoutes(
   const admin = [fastify.authenticate, authorizeRoles(Role.ADMIN)];
   const signedIn = [fastify.authenticate];
 
+  fastify.post(
+    '/potcasts/admin/participants/lookup',
+    { preHandler: admin, schema: ok('Participant lookup completed') },
+    PotcastsInvitationController.lookup,
+  );
+  fastify.post(
+    '/potcasts/admin/episodes/:episodeId/host-invitations',
+    { preHandler: admin, schema: ok('Invitation created') },
+    PotcastsInvitationController.inviteHost,
+  );
+  fastify.post(
+    '/potcasts/admin/episodes/:episodeId/host-invitations/:invitationId/revoke',
+    { preHandler: admin, schema: ok('Invitation revoked') },
+    PotcastsInvitationController.revokeHost,
+  );
+  fastify.post(
+    '/potcasts/admin/episodes/:episodeId/host-invitations/:invitationId/resend',
+    { preHandler: admin, schema: ok('Invitation resent') },
+    PotcastsInvitationController.resendHost,
+  );
+  fastify.post(
+    '/potcasts/admin/episodes/:episodeId/guest-invitations/:invitationId/resend',
+    { preHandler: admin, schema: ok('Invitation resent') },
+    PotcastsInvitationController.resendGuest,
+  );
   fastify.post(
     '/potcasts/admin/episodes/:episodeId/guest-invitations',
     { preHandler: admin, schema: ok('Invitation created') },
@@ -62,6 +89,26 @@ export async function registerPotcastsGuestRoutes(
     '/potcasts/guest/join-requests/:joinId/decision',
     { preHandler: signedIn, schema: ok('Guest review recorded') },
     PotcastsGuestController.decide,
+  );
+  fastify.post(
+    '/potcasts/host/join',
+    { preHandler: [authenticateOptional], schema: ok('Host waiting room joined') },
+    PotcastsInvitationController.acceptHost,
+  );
+  fastify.get(
+    '/potcasts/host/join',
+    { schema: ok('Host waiting room loaded') },
+    PotcastsInvitationController.hostStatus,
+  );
+  fastify.post(
+    '/potcasts/host/invitations/:invitationId/accept',
+    { preHandler: signedIn, schema: ok('Host waiting room joined') },
+    PotcastsInvitationController.acceptHostAccount,
+  );
+  fastify.post(
+    '/potcasts/host/join-requests/:joinId/decision',
+    { preHandler: admin, schema: ok('Host review recorded') },
+    PotcastsInvitationController.decideHost,
   );
   fastify.get(
     '/potcasts/host/waiting',

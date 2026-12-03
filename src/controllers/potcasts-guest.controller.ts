@@ -1,6 +1,7 @@
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { PotcastsGuestService } from '../services/potcasts-guest.service.js';
+import { PotcastsInvitationService } from '../services/potcasts-invitation.service.js';
 import { sendSuccess, UnauthorizedError, ValidationError } from '../utils/response.js';
 
 function actor(request: FastifyRequest) {
@@ -15,10 +16,15 @@ function parsed<T>(schema: z.ZodType<T>, value: unknown): T {
   return result.data;
 }
 
-const inviteSchema = z.object({
-  kind: z.enum(['external', 'registered']),
-  userId: z.string().uuid().optional(),
-});
+const inviteSchema = z
+  .object({
+    userId: z.string().uuid().optional(),
+    email: z.string().optional(),
+    displayName: z.string().optional(),
+  })
+  .refine((value) => Boolean(value.userId) || Boolean(value.email && value.displayName), {
+    message: 'Confirm an account or an external name and email',
+  });
 const redeemSchema = z.object({
   token: z.string().min(20),
   displayName: z.string(),
@@ -33,7 +39,12 @@ export class PotcastsGuestController {
   static async invite(request: FastifyRequest, reply: FastifyReply) {
     const body = parsed(inviteSchema, request.body);
     const { episodeId } = request.params as { episodeId: string };
-    const data = await PotcastsGuestService.invite(actor(request).id, episodeId, body);
+    const data = await PotcastsInvitationService.invite(
+      actor(request).id,
+      episodeId,
+      'GUEST',
+      body,
+    );
     return sendSuccess(reply, data, 'Invitation created', 201);
   }
 

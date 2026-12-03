@@ -1,11 +1,6 @@
 import { PotcastsEpisodeStatus } from '@prisma/client';
 import { PotcastsEpisodeRepository } from '../repositories/potcasts-episode.repository.js';
-import {
-  ConflictError,
-  ForbiddenError,
-  NotFoundError,
-  ValidationError,
-} from '../utils/response.js';
+import { ConflictError, NotFoundError, ValidationError } from '../utils/response.js';
 
 /** ponytail: 24h ceiling, raise when a product duration limit exists. */
 export const EPISODE_DURATION_MAX_MINUTES = 1440;
@@ -128,16 +123,9 @@ export class PotcastsEpisodeService {
   }
 
   static async assignHost(adminId: string, episodeId: string, hostUserId: string) {
-    const episode = await this.get(episodeId);
-    assertScheduled(episode.status);
-    const eligible = await PotcastsEpisodeRepository.findEligibility(hostUserId);
-    if (!eligible) throw new ForbiddenError('This user is not an eligible POTCasts host');
-    if (episode.hostUserId === hostUserId) return episode;
-    return PotcastsEpisodeRepository.assignHost({
-      episodeId,
-      actorUserId: adminId,
-      hostUserId,
-      previousHostUserId: episode.hostUserId,
-    });
+    void adminId;
+    void episodeId;
+    void hostUserId;
+    throw new ConflictError('Assign a host by email invitation');
   }
 }

@@ -1,10 +1,8 @@
 import { NotificationType } from '@prisma/client';
-import {
-  NotificationRecord,
-  NotificationRepository,
-} from '../repositories/notification.repository.js';
-import { NotFoundError } from '../utils/response.js';
+import { NotificationRepository } from '../repositories/notification.repository.js';
+import { PotcastsInvitationRepository } from '../repositories/potcasts-invitation.repository.js';
 import { logger } from '../utils/logger.js';
+import { NotFoundError } from '../utils/response.js';
 
 /**
  * In-app notifications for moderation events.
@@ -20,6 +18,17 @@ import { logger } from '../utils/logger.js';
  * NOT SPECIFIED and not implemented.
  */
 
+export interface VisibleNotification {
+  id: string;
+  type: string;
+  title: string;
+  body: string | null;
+  submissionId: string | null;
+  episodeId: string | null;
+  readAt: Date | null;
+  createdAt: Date;
+}
+
 const LIST_LIMIT = 30;
 
 interface SubmissionRef {
@@ -29,8 +38,15 @@ interface SubmissionRef {
   contest: { title: string };
 }
 
+function episodeTitle(kind: string): string {
+  if (kind === 'HOST_INVITED' || kind === 'GUEST_INVITED') return 'Podcast invitation';
+  if (kind === 'ASSIGNED') return 'Host assignment';
+  if (kind === 'CANCELLED') return 'Episode cancelled';
+  return 'POTCasts';
+}
+
 export interface NotificationList {
-  items: NotificationRecord[];
+  items: VisibleNotification[];
   unreadCount: number;
 }
 
@@ -88,21 +104,50 @@ export class NotificationService {
   }
 
   static async list(userId: string): Promise<NotificationList> {
-    const [items, unreadCount] = await Promise.all([
+    const [contestItems, contestUnread, episodeItems, episodeUnread] = await Promise.all([
       NotificationRepository.listForUser(userId, LIST_LIMIT),
       NotificationRepository.countUnread(userId),
+      PotcastsInvitationRepository.listNotices(userId, LIST_LIMIT),
+      PotcastsInvitationRepository.countUnreadNotices(userId),
     ]);
-    return { items, unreadCount };
+    const items = [
+      ...contestItems.map((row): VisibleNotification => ({
+        id: row.id,
+        type: row.type,
+        title: row.title,
+        body: row.body,
+        submissionId: row.submissionId,
+        episodeId: null,
+        readAt: row.readAt,
+        createdAt: row.createdAt,
+      })),
+      ...episodeItems.map((row): VisibleNotification => ({
+        id: row.id,
+        type: row.kind,
+        title: episodeTitle(row.kind),
+        body: row.message,
+        submissionId: null,
+        episodeId: row.episodeId,
+        readAt: row.readAt,
+        createdAt: row.createdAt,
+      })),
+    ]
+      .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime())
+      .slice(0, LIST_LIMIT);
+    return { items, unreadCount: contestUnread + episodeUnread };
   }
 
   static async markRead(userId: string, id: string): Promise<void> {
-    const result = await NotificationRepository.markRead(userId, id);
-    if (result.count === 0 && !(await NotificationRepository.exists(userId, id))) {
-      throw new NotFoundError('Notification not found');
-    }
+    const contest = await NotificationRepository.markRead(userId, id);
+    if (contest.count > 0 || (await NotificationRepository.exists(userId, id))) return;
+    const episode = await PotcastsInvitationRepository.markNoticeRead(userId, id);
+    if (episode.count > 0 || (await PotcastsInvitationRepository.findNotice(userId, id)))
+      return;
+    throw new NotFoundError('Notification not found');
   }
 
   static async markAllRead(userId: string): Promise<void> {
     await NotificationRepository.markAllRead(userId);
+    await PotcastsInvitationRepository.markAllNoticesRead(userId);
   }
 }
