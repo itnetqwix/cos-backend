@@ -53,6 +53,14 @@ export class PotcastsGuestRepository {
     });
   }
 
+  static findLatestJoin(episodeId: string) {
+    return prisma.potcastsJoinRequest.findFirst({
+      where: { episodeId },
+      orderBy: { createdAt: 'desc' },
+      include: joinInclude,
+    });
+  }
+
   static findActiveJoin(episodeId: string) {
     return prisma.potcastsJoinRequest.findFirst({
       where: {

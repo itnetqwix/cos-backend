@@ -396,4 +396,63 @@ describe('PC-M03 guest join', { concurrency: 1 }, () => {
     assert.equal(joins.length, 0);
     episodeStatus = 'SCHEDULED';
   });
+
+  it('approves and rejects a waiting guest once', async () => {
+    joins.length = 0;
+    episodeStatus = 'SCHEDULED';
+    joins.push({
+      id: 'join-review',
+      status: 'WAITING',
+      episodeId: EPISODE,
+      guestIdentity: { displayName: 'Reg', kind: 'REGISTERED', contactEmail: 'reg@example.com' },
+      approverUserId: null,
+      approverKind: null,
+    });
+    const admin = { authorization: `Bearer ${token(ADMIN, Role.ADMIN)}` };
+    const denied = await app.inject({
+      method: 'POST',
+      url: '/api/v1/potcasts/guest/join-requests/join-review/decision',
+      headers: { authorization: `Bearer ${token(OTHER, Role.CREATOR)}` },
+      payload: { decision: 'APPROVE' },
+    });
+    assert.equal(denied.statusCode, 403);
+    const approved = await app.inject({
+      method: 'POST',
+      url: '/api/v1/potcasts/guest/join-requests/join-review/decision',
+      headers: admin,
+      payload: { decision: 'APPROVE' },
+    });
+    assert.equal(approved.statusCode, 200);
+    assert.equal(approved.json().data.status, 'APPROVED');
+    const again = await app.inject({
+      method: 'POST',
+      url: '/api/v1/potcasts/guest/join-requests/join-review/decision',
+      headers: admin,
+      payload: { decision: 'APPROVE' },
+    });
+    assert.equal(again.statusCode, 409);
+    joins[0].status = 'WAITING';
+    const missingReason = await app.inject({
+      method: 'POST',
+      url: '/api/v1/potcasts/guest/join-requests/join-review/decision',
+      headers: admin,
+      payload: { decision: 'REJECT' },
+    });
+    assert.equal(missingReason.statusCode, 400);
+    const rejected = await app.inject({
+      method: 'POST',
+      url: '/api/v1/potcasts/guest/join-requests/join-review/decision',
+      headers: admin,
+      payload: { decision: 'REJECT', reason: 'Not a fit' },
+    });
+    assert.equal(rejected.statusCode, 200);
+    assert.equal(rejected.json().data.status, 'REJECTED');
+    const repeated = await app.inject({
+      method: 'POST',
+      url: '/api/v1/potcasts/guest/join-requests/join-review/decision',
+      headers: admin,
+      payload: { decision: 'REJECT', reason: 'Again' },
+    });
+    assert.equal(repeated.statusCode, 409);
+  });
 });

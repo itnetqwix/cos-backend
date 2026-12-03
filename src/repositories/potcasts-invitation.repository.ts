@@ -188,7 +188,21 @@ export class PotcastsInvitationRepository {
         status: { in: [PotcastsJoinStatus.WAITING, PotcastsJoinStatus.APPROVED] },
       },
       include: {
-        hostIdentity: { select: { displayName: true, kind: true, userId: true } },
+        hostIdentity: {
+          select: { displayName: true, kind: true, userId: true, contactEmail: true },
+        },
+      },
+    });
+  }
+
+  static findLatestHostJoin(episodeId: string) {
+    return prisma.potcastsHostJoinRequest.findFirst({
+      where: { episodeId },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        hostIdentity: {
+          select: { displayName: true, kind: true, userId: true, contactEmail: true },
+        },
       },
     });
   }

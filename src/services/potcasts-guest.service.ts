@@ -178,11 +178,15 @@ export class PotcastsGuestService {
   static async list(episodeId: string) {
     const episode = await PotcastsGuestRepository.findEpisode(episodeId);
     if (!episode) throw new NotFoundError('Episode not found');
-    const invitations = await PotcastsGuestRepository.listForEpisode(episodeId);
-    const active = await PotcastsGuestRepository.findActiveJoin(episodeId);
+    const [invitations, active, latestJoin] = await Promise.all([
+      PotcastsGuestRepository.listForEpisode(episodeId),
+      PotcastsGuestRepository.findActiveJoin(episodeId),
+      PotcastsGuestRepository.findLatestJoin(episodeId),
+    ]);
     return {
       invitations: invitations.map((row) => publicInvite(row)),
       activeJoin: active,
+      latestJoin,
     };
   }
 

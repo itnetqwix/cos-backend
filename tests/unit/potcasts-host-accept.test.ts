@@ -204,6 +204,47 @@ describe('REV-3 host acceptance', () => {
     assert.equal(JSON.stringify(assignments).includes(token), false);
   });
 
+  it('lets only an admin decide a waiting host, and only once', async () => {
+    let waiting = true;
+    PotcastsInvitationRepository.decideHost = async (input) => {
+      if (!waiting) return null;
+      waiting = false;
+      return {
+        id: input.joinId,
+        episodeId: EPISODE,
+        status: input.status,
+        hostIdentity: { displayName: 'Host' },
+      } as never;
+    };
+    await assert.rejects(
+      () => PotcastsInvitationService.decideHost({ id: HOST, role: 'CREATOR' }, 'join-1', 'APPROVE'),
+      /admin must approve/,
+    );
+    const approved = await PotcastsInvitationService.decideHost(
+      { id: 'admin-1', role: 'ADMIN' },
+      'join-1',
+      'APPROVE',
+    );
+    assert.equal(approved.status, 'APPROVED');
+    await assert.rejects(
+      () => PotcastsInvitationService.decideHost({ id: 'admin-1', role: 'ADMIN' }, 'join-1', 'APPROVE'),
+      /no longer waiting/,
+    );
+    waiting = true;
+    await assert.rejects(
+      () => PotcastsInvitationService.decideHost({ id: 'admin-1', role: 'ADMIN' }, 'join-1', 'REJECT'),
+      /rejection reason/,
+    );
+    const rejected = await PotcastsInvitationService.decideHost(
+      { id: 'admin-1', role: 'ADMIN' },
+      'join-1',
+      'REJECT',
+      'Not a fit',
+    );
+    assert.equal(rejected.status, 'REJECTED');
+    assert.equal(waiting, false);
+  });
+
   it('does not accept a host invitation after the episode is cancelled', async () => {
     const token = `cancelled-${'b'.repeat(24)}`;
     const invitation = {

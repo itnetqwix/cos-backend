@@ -163,10 +163,14 @@ export class PotcastsInvitationService {
     let activeJoin: Awaited<
       ReturnType<typeof PotcastsInvitationRepository.findActiveHostJoin>
     >;
+    let latestJoin: Awaited<
+      ReturnType<typeof PotcastsInvitationRepository.findLatestHostJoin>
+    >;
     try {
-      [invitations, activeJoin] = await Promise.all([
+      [invitations, activeJoin, latestJoin] = await Promise.all([
         PotcastsInvitationRepository.listHostInvitations(episodeId),
         PotcastsInvitationRepository.findActiveHostJoin(episodeId),
+        PotcastsInvitationRepository.findLatestHostJoin(episodeId),
       ]);
     } catch (error) {
       storageUnavailable(error);
@@ -186,6 +190,7 @@ export class PotcastsInvitationService {
         status: invitationState(row),
       })),
       activeJoin,
+      latestJoin,
     };
   }
 
