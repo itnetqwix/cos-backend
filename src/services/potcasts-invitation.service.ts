@@ -77,6 +77,42 @@ function assertEligible(user: InviteeRecord): void {
   }
 }
 
+type InvitationLifecycle = 'open' | 'accepted' | 'revoked' | 'expired';
+
+function invitationState(row: {
+  revokedAt: Date | null;
+  acceptedAt: Date | null;
+  expiresAt: Date;
+}): InvitationLifecycle {
+  if (row.revokedAt) return 'revoked';
+  if (row.acceptedAt) return 'accepted';
+  if (row.expiresAt.getTime() <= Date.now()) return 'expired';
+  return 'open';
+}
+
+function hostJoinPayload(
+  join: {
+    id: string;
+    episodeId: string;
+    status: string;
+    hostIdentity: { displayName: string };
+    episode: { title: string; scheduledAt?: Date | null };
+  },
+  session: string,
+) {
+  return {
+    join: {
+      id: join.id,
+      episodeId: join.episodeId,
+      status: join.status,
+      displayName: join.hostIdentity.displayName,
+      episodeTitle: join.episode.title,
+      scheduledAt: join.episode.scheduledAt ?? null,
+    },
+    sessionToken: session,
+  };
+}
+
 function storageUnavailable(error: unknown): never {
   if (!isMissingHostSeatStorage(error)) throw error;
   throw new AppError(
@@ -97,6 +133,107 @@ export class PotcastsInvitationService {
       match: 'internal' as const,
       user: { id: matches[0].id, name: matches[0].name },
     };
+  }
+
+  static async preview(token: string) {
+    const tokenHash = hashInvitationToken(token.trim());
+    let host: Awaited<ReturnType<typeof PotcastsInvitationRepository.findHostPreview>> =
+      null;
+    try {
+      host = await PotcastsInvitationRepository.findHostPreview(tokenHash);
+    } catch (error) {
+      storageUnavailable(error);
+    }
+    if (host && invitationTokenHashesMatch(host.tokenHash, tokenHash)) {
+      return this.publicPreview('HOST', host);
+    }
+    const guest = await PotcastsGuestRepository.findInvitationPreview(tokenHash);
+    if (guest && invitationTokenHashesMatch(guest.tokenHash, tokenHash)) {
+      return this.publicPreview('GUEST', guest);
+    }
+    throw new NotFoundError('Invitation not found');
+  }
+
+  static async listHost(episodeId: string) {
+    const episode = await PotcastsGuestRepository.findEpisode(episodeId);
+    if (!episode) throw new NotFoundError('Episode not found');
+    let invitations: Awaited<
+      ReturnType<typeof PotcastsInvitationRepository.listHostInvitations>
+    >;
+    let activeJoin: Awaited<
+      ReturnType<typeof PotcastsInvitationRepository.findActiveHostJoin>
+    >;
+    try {
+      [invitations, activeJoin] = await Promise.all([
+        PotcastsInvitationRepository.listHostInvitations(episodeId),
+        PotcastsInvitationRepository.findActiveHostJoin(episodeId),
+      ]);
+    } catch (error) {
+      storageUnavailable(error);
+    }
+    return {
+      invitations: invitations.map((row) => ({
+        id: row.id,
+        kind: row.kind,
+        boundUserId: row.boundUserId,
+        inviteEmail: row.inviteEmail,
+        displayName: row.displayName,
+        expiresAt: row.expiresAt,
+        acceptedAt: row.acceptedAt,
+        revokedAt: row.revokedAt,
+        rotatedAt: row.rotatedAt,
+        createdAt: row.createdAt,
+        status: invitationState(row),
+      })),
+      activeJoin,
+    };
+  }
+
+  static async hostAssignments(userId: string) {
+    const [invitations, legacy] = await Promise.all([
+      PotcastsInvitationRepository.listHostAssignments(userId),
+      PotcastsInvitationRepository.listLegacyHostEpisodes(userId),
+    ]);
+    const covered = new Set(invitations.map((row) => row.episodeId));
+    const items: Array<{
+      invitationId: string | null;
+      episodeId: string;
+      title: string;
+      scheduledAt: Date;
+      episodeStatus: string;
+      invitationStatus: InvitationLifecycle | 'assigned';
+      joinStatus: string | null;
+      reason: string | null;
+      displayName: string | null;
+      source: 'invitation' | 'legacy';
+    }> = invitations.map((row) => ({
+      invitationId: row.id,
+      episodeId: row.episodeId,
+      title: row.episode.title,
+      scheduledAt: row.episode.scheduledAt,
+      episodeStatus: row.episode.status,
+      invitationStatus: invitationState(row),
+      joinStatus: row.joinRequest?.status ?? null,
+      reason: row.joinRequest?.reason ?? null,
+      displayName: row.displayName,
+      source: 'invitation' as const,
+    }));
+    for (const episode of legacy) {
+      if (covered.has(episode.id)) continue;
+      items.push({
+        invitationId: null,
+        episodeId: episode.id,
+        title: episode.title,
+        scheduledAt: episode.scheduledAt,
+        episodeStatus: episode.status,
+        invitationStatus: 'assigned' as const,
+        joinStatus: 'APPROVED' as const,
+        reason: null,
+        displayName: null,
+        source: 'legacy' as const,
+      });
+    }
+    return { items };
   }
 
   static async invite(
@@ -265,6 +402,7 @@ export class PotcastsInvitationService {
       reason: join.reason,
       displayName: session.hostIdentity.displayName,
       episodeTitle: join.episode?.title ?? null,
+      scheduledAt: join.episode?.scheduledAt ?? null,
     };
   }
 
@@ -308,12 +446,8 @@ export class PotcastsInvitationService {
     actor: { id: string; role: string } | null,
     displayName?: string | null,
   ) {
+    void displayName;
     if (invitation.revokedAt) throw new ConflictError('This invitation was revoked');
-    if (invitation.acceptedAt)
-      throw new ConflictError('This invitation was already used');
-    if (invitation.expiresAt.getTime() <= Date.now()) {
-      throw new ConflictError('This invitation has expired');
-    }
     await this.requireScheduled(invitation.episodeId);
     let person: InviteeRecord | null = null;
     if (invitation.boundUserId) {
@@ -324,34 +458,104 @@ export class PotcastsInvitationService {
       if (!person) throw new NotFoundError('User not found');
       assertEligible(person);
     }
+    if (invitation.acceptedAt) {
+      return this.reissueHostSession(invitation.id);
+    }
+    if (invitation.expiresAt.getTime() <= Date.now()) {
+      throw new ConflictError('This invitation has expired');
+    }
     const occupants = await PotcastsInvitationRepository.occupants(invitation.episodeId);
     this.assertSeatAvailable(
       'HOST',
       { user: person, email: person?.email ?? invitation.inviteEmail ?? '' },
       occupants,
     );
-    const submitted = displayName?.trim() || invitation.displayName?.trim() || '';
+    const submitted = invitation.boundUserId
+      ? person?.name.trim() || ''
+      : invitation.displayName?.trim() || '';
     if (!submitted) throw new ValidationError('A display name is required');
     const session = tokenFactory();
-    const join = await PotcastsInvitationRepository.enterHostWaiting({
-      episodeId: invitation.episodeId,
-      invitationId: invitation.id,
-      kind: invitation.boundUserId ? 'REGISTERED' : 'EXTERNAL',
-      userId: invitation.boundUserId,
-      displayName: submitted,
-      contactEmail: invitation.inviteEmail,
-      sessionHash: hashInvitationToken(session),
-      sessionExpiresAt: inviteExpiry(),
-    });
+    try {
+      const join = await PotcastsInvitationRepository.enterHostWaiting({
+        episodeId: invitation.episodeId,
+        invitationId: invitation.id,
+        kind: invitation.boundUserId ? 'REGISTERED' : 'EXTERNAL',
+        userId: invitation.boundUserId,
+        displayName: submitted,
+        contactEmail: invitation.inviteEmail,
+        sessionHash: hashInvitationToken(session),
+        sessionExpiresAt: inviteExpiry(),
+      });
+      return hostJoinPayload(join, session);
+    } catch (error) {
+      if (!(error instanceof ConflictError)) throw error;
+      const existing = await PotcastsInvitationRepository.findHostJoinByInvitation(
+        invitation.id,
+      );
+      if (!existing) throw error;
+      return this.reissueHostSession(invitation.id);
+    }
+  }
+
+  private static async reissueHostSession(invitationId: string) {
+    const join =
+      await PotcastsInvitationRepository.findHostJoinByInvitation(invitationId);
+    if (!join) throw new ConflictError('This invitation was already used');
+    const session = tokenFactory();
+    await PotcastsInvitationRepository.replaceHostSession(
+      join.hostIdentityId,
+      hashInvitationToken(session),
+      inviteExpiry(),
+    );
+    return hostJoinPayload(join, session);
+  }
+
+  private static async publicPreview(
+    seat: InvitationSeat,
+    row: {
+      id: string;
+      boundUserId: string | null;
+      displayName: string | null;
+      expiresAt: Date;
+      acceptedAt: Date | null;
+      revokedAt: Date | null;
+      episode: { id: string; title: string; scheduledAt: Date; status: string };
+      joinRequest: {
+        status: string;
+        reason: string | null;
+        hostIdentity?: { displayName: string } | null;
+        guestIdentity?: { displayName: string } | null;
+      } | null;
+    },
+  ) {
+    let displayName = row.displayName;
+    if (row.boundUserId) {
+      const user = await PotcastsInvitationRepository.findUserById(row.boundUserId);
+      displayName = user?.name ?? displayName;
+    }
+    const joined = row.joinRequest;
     return {
-      join: {
-        id: join.id,
-        episodeId: join.episodeId,
-        status: join.status,
-        displayName: join.hostIdentity.displayName,
-        episodeTitle: join.episode.title,
+      seat,
+      invitationId: row.id,
+      invitationStatus: invitationState(row),
+      accountRequired: Boolean(row.boundUserId),
+      displayName,
+      episode: {
+        id: row.episode.id,
+        title: row.episode.title,
+        scheduledAt: row.episode.scheduledAt,
+        status: row.episode.status,
       },
-      sessionToken: session,
+      join: joined
+        ? {
+            status: joined.status,
+            reason: joined.reason,
+            displayName:
+              joined.hostIdentity?.displayName ??
+              joined.guestIdentity?.displayName ??
+              displayName,
+          }
+        : null,
     };
   }
 

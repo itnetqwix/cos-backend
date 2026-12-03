@@ -10,6 +10,8 @@ export const CORS_ALLOWED_HEADERS = [
   'Authorization',
   'X-Requested-With',
   'X-Ripmates-Handoff',
+  'x-potcasts-guest-session',
+  'x-potcasts-host-session',
 ] as const;
 
 export function corsPluginOptions(allowedOrigins: readonly string[]) {

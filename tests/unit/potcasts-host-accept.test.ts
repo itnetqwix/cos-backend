@@ -42,23 +42,166 @@ describe('REV-3 host acceptance', () => {
         episode: { title: 'Pilot' },
       } as never;
     };
-    setPotcastsInvitationTokenFactory(() => `session-${'e'.repeat(24)}`);
+    let entered = 0;
+    const originalEnter = PotcastsInvitationRepository.enterHostWaiting;
+    PotcastsInvitationRepository.enterHostWaiting = async (input) => {
+      entered += 1;
+      return originalEnter(input);
+    };
+    PotcastsInvitationRepository.findHostJoinByInvitation = async () =>
+      ({
+        id: 'join-1',
+        episodeId: EPISODE,
+        status: 'WAITING',
+        hostIdentityId: 'ident-1',
+        hostIdentity: { displayName: 'Outside Host' },
+        episode: { title: 'Pilot', scheduledAt: new Date('2026-12-05T18:00:00.000Z') },
+      }) as never;
+    PotcastsInvitationRepository.replaceHostSession = async () => ({}) as never;
+    let issued = 0;
+    setPotcastsInvitationTokenFactory(() => `session-${issued++}-${'e'.repeat(20)}`);
 
     const accepted = await PotcastsInvitationService.acceptHostToken(token, null, undefined);
     assert.equal(accepted.join.displayName, 'Outside Host');
     assert.equal(accepted.join.status, 'WAITING');
     assert.equal(JSON.stringify(accepted).includes(token), false);
 
-    await assert.rejects(
-      () => PotcastsInvitationService.acceptHostToken(token, null, 'Again'),
-      /already used/,
-    );
+    const again = await PotcastsInvitationService.acceptHostToken(token, null, 'Different Name');
+    assert.equal(again.join.id, 'join-1');
+    assert.equal(again.join.displayName, 'Outside Host');
+    assert.equal(entered, 1);
+    assert.notEqual(again.sessionToken, accepted.sessionToken);
     invitation = { ...invitation, acceptedAt: null, tokenHash: hashInvitationToken('rotated') };
     await assert.rejects(
       () => PotcastsInvitationService.acceptHostToken(token, null, 'Again'),
       /not found/,
     );
     setPotcastsInvitationTokenFactory(null);
+  });
+
+  it('accepts an internal host only as the invited user', async () => {
+    const token = `internal-${'a'.repeat(24)}`;
+    const invitation = {
+      id: 'host-internal',
+      episodeId: EPISODE,
+      boundUserId: HOST,
+      inviteEmail: 'host@example.com',
+      displayName: null,
+      tokenHash: hashInvitationToken(token),
+      expiresAt: new Date(Date.now() + 60_000),
+      acceptedAt: null as Date | null,
+      revokedAt: null as Date | null,
+    };
+    let entered = 0;
+    PotcastsInvitationRepository.findHostByHash = async () => invitation as never;
+    PotcastsInvitationRepository.findUserById = async () =>
+      ({
+        id: HOST,
+        name: 'Host',
+        email: 'host@example.com',
+        accountStatus: AccountStatus.ACTIVE,
+        testerStatus: TesterStatus.NOT_VERIFIED,
+      }) as never;
+    PotcastsGuestRepository.findEpisode = async () =>
+      ({ id: EPISODE, title: 'Pilot', status: 'SCHEDULED', hostUserId: null }) as never;
+    PotcastsInvitationRepository.occupants = async () => [];
+    PotcastsInvitationRepository.enterHostWaiting = async (input) => {
+      entered += 1;
+      assert.equal(input.userId, HOST);
+      assert.equal(input.kind, 'REGISTERED');
+      assert.equal(input.displayName, 'Host');
+      invitation.acceptedAt = new Date();
+      return {
+        id: 'join-internal',
+        episodeId: EPISODE,
+        status: 'WAITING',
+        hostIdentity: { displayName: 'Host' },
+        episode: { title: 'Pilot' },
+      } as never;
+    };
+    PotcastsInvitationRepository.findHostJoinByInvitation = async () =>
+      ({
+        id: 'join-internal',
+        episodeId: EPISODE,
+        status: 'WAITING',
+        hostIdentityId: 'ident-internal',
+        hostIdentity: { displayName: 'Host' },
+        episode: { title: 'Pilot' },
+      }) as never;
+    PotcastsInvitationRepository.replaceHostSession = async () => ({}) as never;
+    setPotcastsInvitationTokenFactory(() => `session-${entered}-${'b'.repeat(20)}`);
+    await assert.rejects(
+      () => PotcastsInvitationService.acceptHostToken(token, null, 'Host'),
+      /Sign in as the invited host/,
+    );
+    const accepted = await PotcastsInvitationService.acceptHostToken(
+      token,
+      { id: HOST, role: 'CREATOR' },
+      'Not the account name',
+    );
+    const refreshed = await PotcastsInvitationService.acceptHostToken(
+      token,
+      { id: HOST, role: 'CREATOR' },
+      'Again',
+    );
+    assert.equal(accepted.join.displayName, 'Host');
+    assert.equal(refreshed.join.id, accepted.join.id);
+    assert.equal(entered, 1);
+    setPotcastsInvitationTokenFactory(null);
+  });
+
+  it('loads a host invitation and a host assignment list without a token', async () => {
+    const token = `preview-${'c'.repeat(24)}`;
+    const tokenHash = hashInvitationToken(token);
+    PotcastsInvitationRepository.findHostPreview = async (hash) =>
+      (hash === tokenHash
+        ? {
+            id: 'preview-inv',
+            tokenHash,
+            boundUserId: null,
+            displayName: 'Outside Host',
+            expiresAt: new Date(Date.now() + 60_000),
+            acceptedAt: null,
+            revokedAt: null,
+            episode: {
+              id: EPISODE,
+              title: 'Pilot',
+              scheduledAt: new Date('2026-12-05T18:00:00.000Z'),
+              status: 'SCHEDULED',
+            },
+            joinRequest: null,
+          }
+        : null) as never;
+    PotcastsGuestRepository.findInvitationPreview = async () => null;
+    const view = await PotcastsInvitationService.preview(token);
+    assert.equal(view.seat, 'HOST');
+    assert.equal(view.episode.title, 'Pilot');
+    assert.equal(view.accountRequired, false);
+    assert.equal(JSON.stringify(view).includes(token), false);
+
+    PotcastsInvitationRepository.listHostAssignments = async () =>
+      [
+        {
+          id: 'preview-inv',
+          episodeId: EPISODE,
+          displayName: 'Outside Host',
+          expiresAt: new Date(Date.now() + 60_000),
+          acceptedAt: null,
+          revokedAt: null,
+          episode: {
+            id: EPISODE,
+            title: 'Pilot',
+            scheduledAt: new Date('2026-12-05T18:00:00.000Z'),
+            status: 'SCHEDULED',
+          },
+          joinRequest: null,
+        },
+      ] as never;
+    PotcastsInvitationRepository.listLegacyHostEpisodes = async () => [];
+    const assignments = await PotcastsInvitationService.hostAssignments(HOST);
+    assert.equal(assignments.items[0]?.invitationStatus, 'open');
+    assert.equal(assignments.items[0]?.title, 'Pilot');
+    assert.equal(JSON.stringify(assignments).includes(token), false);
   });
 
   it('rejects a blocked internal host and a person who is already the guest', async () => {

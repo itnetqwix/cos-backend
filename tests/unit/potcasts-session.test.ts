@@ -457,4 +457,23 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
     });
     assert.equal(missing.statusCode, 409);
   });
+
+  it('refuses live preparation while the host seat is still waiting', async () => {
+    PotcastsSessionRepository.findPendingHost = async () => ({ id: 'waiting-host' }) as never;
+    PotcastsSessionRepository.findApprovedHost = async () => null;
+    const waiting = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/sessions/${EPISODE}/prepare`,
+      headers: { authorization: `Bearer ${bearer(HOST, Role.CREATOR)}` },
+    });
+    assert.equal(waiting.statusCode, 409);
+    assert.match(waiting.json().message, /not been approved/);
+    const tokenAttempt = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/sessions/${EPISODE}/token`,
+      headers: { authorization: `Bearer ${bearer(HOST, Role.CREATOR)}` },
+    });
+    assert.equal(tokenAttempt.statusCode, 409);
+    PotcastsSessionRepository.findPendingHost = async () => null;
+  });
 });

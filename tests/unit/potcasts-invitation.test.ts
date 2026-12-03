@@ -72,6 +72,13 @@ describe('REV-2 invitation lookup', { concurrency: 1 }, () => {
     PotcastsGuestRepository.findOpenInvitation = async () => null;
     PotcastsGuestRepository.findActiveJoin = async () => null;
     PotcastsGuestRepository.findInvitationByHash = async () => null;
+    PotcastsGuestRepository.createInvitation = async (input) =>
+      ({
+        id: `guest-${input.boundUserId ?? input.inviteEmail}`,
+        acceptedAt: null,
+        revokedAt: null,
+        ...input,
+      }) as never;
     PotcastsGuestRepository.findInvitationForEpisode = async (id) =>
       (hostInvites.find((row) => row.id === id) ?? null) as never;
     PotcastsGuestRepository.rotateInvitation = async (id, tokenHash, expiresAt) => {
@@ -252,5 +259,47 @@ describe('REV-2 invitation lookup', { concurrency: 1 }, () => {
     });
     assert.equal(both.statusCode, 409);
     assert.match(both.json().message, /same person/);
+
+    occupants = [
+      { seat: 'GUEST', userId: HOST, email: 'host@example.com', source: 'active-join' },
+    ];
+    const sameUser = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/admin/episodes/${EPISODE}/host-invitations`,
+      headers: admin,
+      payload: { userId: HOST },
+    });
+    assert.equal(sameUser.statusCode, 409);
+    assert.match(sameUser.json().message, /same person/);
+  });
+
+  it('creates an internal guest invite by user id and an external guest invite by email', async () => {
+    occupants = [];
+    const admin = { authorization: `Bearer ${token(ADMIN, Role.ADMIN)}` };
+    const internal = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/admin/episodes/${EPISODE}/guest-invitations`,
+      headers: admin,
+      payload: { userId: HOST },
+    });
+    assert.equal(internal.statusCode, 201);
+    assert.equal(internal.json().data.seat, 'GUEST');
+    assert.equal(JSON.stringify(internal.json()).includes('host@example.com'), false);
+    const asEmail = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/admin/episodes/${EPISODE}/guest-invitations`,
+      headers: admin,
+      payload: { userId: 'guest@example.com' },
+    });
+    assert.equal(asEmail.statusCode, 400);
+    const external = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/admin/episodes/${EPISODE}/guest-invitations`,
+      headers: admin,
+      payload: { email: 'guest.person@example.com', displayName: 'Pat' },
+    });
+    assert.equal(external.statusCode, 201);
+    assert.equal(external.json().data.delivery.delivered, true);
+    assert.equal(JSON.stringify(external.json()).includes('token'), false);
   });
 });

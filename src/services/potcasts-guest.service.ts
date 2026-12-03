@@ -43,6 +43,8 @@ function publicInvite(
     id: string;
     kind: string;
     boundUserId: string | null;
+    inviteEmail?: string | null;
+    displayName?: string | null;
     expiresAt: Date;
     acceptedAt: Date | null;
     revokedAt: Date | null;
@@ -54,6 +56,8 @@ function publicInvite(
     id: row.id,
     kind: row.kind,
     boundUserId: row.boundUserId,
+    inviteEmail: row.inviteEmail ?? null,
+    displayName: row.displayName ?? null,
     expiresAt: row.expiresAt,
     acceptedAt: row.acceptedAt,
     revokedAt: row.revokedAt,
