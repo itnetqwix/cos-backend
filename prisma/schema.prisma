@@ -50,76 +50,80 @@ enum CreatorActivityAction {
 }
 
 model User {
-  id                      String               @id @default(uuid())
-  email                   String               @unique
-  passwordHash            String
-  name                    String
-  role                    Role                 @default(CREATOR)
-  accountStatus           AccountStatus        @default(ACTIVE)
-  testerStatus            TesterStatus         @default(NOT_VERIFIED)
-  reviewApprovalEnabled   Boolean              @default(false)
-  testerBio               String?              @db.Text
-  createdAt               DateTime             @default(now())
-  updatedAt               DateTime             @updatedAt
-  submissions             Submission[]         @relation("CreatedByUser")
-  moderatedSubmissions    Submission[]         @relation("ModeratedByUser")
-  deletedSubmissions      Submission[]         @relation("DeletedByUser")
-  auditLogs               AuditLog[]
-  ratings                 Rating[]
-  comments                Comment[]
-  warningsReceived        CreatorWarning[]     @relation("WarningSubject")
-  warningsIssued          CreatorWarning[]     @relation("WarningIssuer")
-  activityAsSubject       CreatorActivityLog[] @relation("ActivitySubject")
-  activityPerformed       CreatorActivityLog[] @relation("ActivityActor")
-  friendshipsAsLow        Friendship[]         @relation("FriendshipLow")
-  friendshipsAsHigh       Friendship[]         @relation("FriendshipHigh")
-  chatMessagesSent        ChatMessage[]        @relation("ChatMessageSender")
-  chatReads               ChatRead[]           @relation("ChatReadUser")
-  notifications           Notification[]
-  reviewsAuthored         ProductReview[]      @relation("ReviewTester")
-  reviewsApproved         ProductReview[]      @relation("ReviewApprover")
-  reviewsDeleted          ProductReview[]      @relation("ReviewDeleter")
-  reviewRevisionsAuthored ReviewRevision[]     @relation("ReviewRevisionAuthor")
-  testerApplications      TesterApplication[]  @relation("UserTesterApplications")
-  reviewedApplications    TesterApplication[]  @relation("ApplicationReviewer")
-  testerAuditActions      TesterAuditLog[]     @relation("TesterAuditActor")
-  testerAuditTargets      TesterAuditLog[]     @relation("TesterAuditTarget")
-  submittedProducts       Product[]            @relation("ProductSubmitter")
-  reviewedProducts        Product[]            @relation("ProductReviewer")
-  categoryProposals       ReviewCategoryProposal[] @relation("CategoryProposals")
-  reviewedCategoryProposals ReviewCategoryProposal[] @relation("CategoryProposalReviews")
-  reviewsCreatedForTesters ProductReview[]     @relation("ReviewAdminCreator")
-  tokeAuditLogs           TokeAuditLog[]       @relation("TokeAuditActor")
-  datingOnboarding        DatingOnboarding?
-  passwordResetTokens     PasswordResetToken[]
-  emailVerificationTokens EmailVerificationToken[]
-  emailVerifiedAt         DateTime?
-  zooteerRoomsHosted      ZooteerRoom[]        @relation("ZooteerRoomHost")
-  zooteerRoomsCreated     ZooteerRoom[]        @relation("ZooteerRoomCreator")
-  zooteerRoomsClosed      ZooteerRoom[]        @relation("ZooteerRoomCloser")
-  zooteerRoomsArchived    ZooteerRoom[]        @relation("ZooteerRoomArchiver")
-  zooteerParticipants     ZooteerParticipant[] @relation("ZooteerParticipantUser")
-  zooteerRoomEvents       ZooteerRoomEvent[]   @relation("ZooteerRoomEventActor")
-  zooteerAuditLogs        ZooteerAuditLog[]    @relation("ZooteerAuditActor")
-  zooteerInvitationsReceived ZooteerInvitation[] @relation("ZooteerInvitationInvitee")
-  zooteerInvitationsCreated  ZooteerInvitation[] @relation("ZooteerInvitationCreator")
-  zooteerReportsFiled        ZooteerAbuseReport[] @relation("ZooteerReportReporter")
-  zooteerReportsReceived     ZooteerAbuseReport[] @relation("ZooteerReportSubject")
-  zooteerReportsReviewed     ZooteerAbuseReport[] @relation("ZooteerReportReviewer")
-  datingProfile              DatingProfile?
-  datingReportsReviewed      DatingReport[]       @relation("DatingReportReviewer")
-  potcastsAuditions          PotcastsAuditionApplication[] @relation("PotcastsAuditionApplicant")
-  potcastsAuditionAudits     PotcastsAuditionAudit[]       @relation("PotcastsAuditionAuditor")
-  potcastsHostEligibility    PotcastsHostEligibility?      @relation("PotcastsEligibleHost")
-  potcastsAuditionNotices    PotcastsAuditionNotice[]
-  potcastsEpisodesHosted     PotcastsEpisode[]             @relation("PotcastsEpisodeHost")
-  potcastsEpisodesCreated    PotcastsEpisode[]             @relation("PotcastsEpisodeCreator")
-  potcastsEpisodeAudits      PotcastsEpisodeAudit[]        @relation("PotcastsEpisodeAuditor")
-  potcastsEpisodeNotices     PotcastsEpisodeNotice[]
-  potcastsGuestIdentities    PotcastsGuestIdentity[]       @relation("PotcastsGuestUser")
-  potcastsInvitationsCreated PotcastsInvitation[]          @relation("PotcastsInvitationCreator")
-  potcastsJoinDecisions      PotcastsJoinRequest[]         @relation("PotcastsJoinApprover")
-  potcastsRecordingsPublished PotcastsRecording[]          @relation("PotcastsRecordingPublisher")
+  id                              String                        @id @default(uuid())
+  email                           String                        @unique
+  passwordHash                    String
+  name                            String
+  role                            Role                          @default(CREATOR)
+  accountStatus                   AccountStatus                 @default(ACTIVE)
+  testerStatus                    TesterStatus                  @default(NOT_VERIFIED)
+  reviewApprovalEnabled           Boolean                       @default(false)
+  testerBio                       String?                       @db.Text
+  createdAt                       DateTime                      @default(now())
+  updatedAt                       DateTime                      @updatedAt
+  submissions                     Submission[]                  @relation("CreatedByUser")
+  moderatedSubmissions            Submission[]                  @relation("ModeratedByUser")
+  deletedSubmissions              Submission[]                  @relation("DeletedByUser")
+  auditLogs                       AuditLog[]
+  ratings                         Rating[]
+  comments                        Comment[]
+  warningsReceived                CreatorWarning[]              @relation("WarningSubject")
+  warningsIssued                  CreatorWarning[]              @relation("WarningIssuer")
+  activityAsSubject               CreatorActivityLog[]          @relation("ActivitySubject")
+  activityPerformed               CreatorActivityLog[]          @relation("ActivityActor")
+  friendshipsAsLow                Friendship[]                  @relation("FriendshipLow")
+  friendshipsAsHigh               Friendship[]                  @relation("FriendshipHigh")
+  chatMessagesSent                ChatMessage[]                 @relation("ChatMessageSender")
+  chatReads                       ChatRead[]                    @relation("ChatReadUser")
+  notifications                   Notification[]
+  reviewsAuthored                 ProductReview[]               @relation("ReviewTester")
+  reviewsApproved                 ProductReview[]               @relation("ReviewApprover")
+  reviewsDeleted                  ProductReview[]               @relation("ReviewDeleter")
+  reviewRevisionsAuthored         ReviewRevision[]              @relation("ReviewRevisionAuthor")
+  testerApplications              TesterApplication[]           @relation("UserTesterApplications")
+  reviewedApplications            TesterApplication[]           @relation("ApplicationReviewer")
+  testerAuditActions              TesterAuditLog[]              @relation("TesterAuditActor")
+  testerAuditTargets              TesterAuditLog[]              @relation("TesterAuditTarget")
+  submittedProducts               Product[]                     @relation("ProductSubmitter")
+  reviewedProducts                Product[]                     @relation("ProductReviewer")
+  categoryProposals               ReviewCategoryProposal[]      @relation("CategoryProposals")
+  reviewedCategoryProposals       ReviewCategoryProposal[]      @relation("CategoryProposalReviews")
+  reviewsCreatedForTesters        ProductReview[]               @relation("ReviewAdminCreator")
+  tokeAuditLogs                   TokeAuditLog[]                @relation("TokeAuditActor")
+  datingOnboarding                DatingOnboarding?
+  passwordResetTokens             PasswordResetToken[]
+  emailVerificationTokens         EmailVerificationToken[]
+  emailVerifiedAt                 DateTime?
+  zooteerRoomsHosted              ZooteerRoom[]                 @relation("ZooteerRoomHost")
+  zooteerRoomsCreated             ZooteerRoom[]                 @relation("ZooteerRoomCreator")
+  zooteerRoomsClosed              ZooteerRoom[]                 @relation("ZooteerRoomCloser")
+  zooteerRoomsArchived            ZooteerRoom[]                 @relation("ZooteerRoomArchiver")
+  zooteerParticipants             ZooteerParticipant[]          @relation("ZooteerParticipantUser")
+  zooteerRoomEvents               ZooteerRoomEvent[]            @relation("ZooteerRoomEventActor")
+  zooteerAuditLogs                ZooteerAuditLog[]             @relation("ZooteerAuditActor")
+  zooteerInvitationsReceived      ZooteerInvitation[]           @relation("ZooteerInvitationInvitee")
+  zooteerInvitationsCreated       ZooteerInvitation[]           @relation("ZooteerInvitationCreator")
+  zooteerReportsFiled             ZooteerAbuseReport[]          @relation("ZooteerReportReporter")
+  zooteerReportsReceived          ZooteerAbuseReport[]          @relation("ZooteerReportSubject")
+  zooteerReportsReviewed          ZooteerAbuseReport[]          @relation("ZooteerReportReviewer")
+  datingProfile                   DatingProfile?
+  datingReportsReviewed           DatingReport[]                @relation("DatingReportReviewer")
+  potcastsAuditions               PotcastsAuditionApplication[] @relation("PotcastsAuditionApplicant")
+  potcastsAuditionAudits          PotcastsAuditionAudit[]       @relation("PotcastsAuditionAuditor")
+  potcastsHostEligibility         PotcastsHostEligibility?      @relation("PotcastsEligibleHost")
+  potcastsAuditionNotices         PotcastsAuditionNotice[]
+  potcastsEpisodesHosted          PotcastsEpisode[]             @relation("PotcastsEpisodeHost")
+  potcastsEpisodesCreated         PotcastsEpisode[]             @relation("PotcastsEpisodeCreator")
+  potcastsEpisodeAudits           PotcastsEpisodeAudit[]        @relation("PotcastsEpisodeAuditor")
+  potcastsEpisodeNotices          PotcastsEpisodeNotice[]
+  potcastsGuestIdentities         PotcastsGuestIdentity[]       @relation("PotcastsGuestUser")
+  potcastsInvitationsCreated      PotcastsInvitation[]          @relation("PotcastsInvitationCreator")
+  potcastsJoinDecisions           PotcastsJoinRequest[]         @relation("PotcastsJoinApprover")
+  potcastsHostIdentities          PotcastsHostIdentity[]        @relation("PotcastsHostUser")
+  potcastsHostInvitationsCreated  PotcastsHostInvitation[]      @relation("PotcastsHostInvitationCreator")
+  potcastsHostInvitationsReceived PotcastsHostInvitation[]      @relation("PotcastsHostInvitationInvitee")
+  potcastsHostJoinDecisions       PotcastsHostJoinRequest[]     @relation("PotcastsHostJoinApprover")
+  potcastsRecordingsPublished     PotcastsRecording[]           @relation("PotcastsRecordingPublisher")
 
   // Private storage key for the creator profile image.
   // The API returns a short-lived presigned avatarUrl. That URL is not stored.
@@ -127,8 +131,8 @@ model User {
   avatarObjectKey String?
 
   // User preferences and onboarding tracking
-  pledgeIntroSeenAt       DateTime?
-  pledgeIntroVersion      String?
+  pledgeIntroSeenAt  DateTime?
+  pledgeIntroVersion String?
 
   // handle is a domain-model PLANNED field.
   // Persistence (nullability, uniqueness, @-prefix format) is NOT SPECIFIED.
@@ -174,61 +178,61 @@ model Category {
 // Evaluation-criteria columns are NOT SPECIFIED and are not added.
 // Prize distribution breakdown is NOT SPECIFIED; only prizeSummary is stored.
 model Contest {
-  id                 String        @id @default(uuid())
-  categoryId         String?
-  category           Category?     @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  title              String
-  description        String        @db.Text
+  id                      String                        @id @default(uuid())
+  categoryId              String?
+  category                Category?                     @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  title                   String
+  description             String                        @db.Text
   // Optional creator-facing copy and visuals chosen in the admin form.
   // Prize breakdown beyond prizeSummary remains NOT SPECIFIED.
-  tagline            String?
-  bannerUrl          String?
+  tagline                 String?
+  bannerUrl               String?
   // Stable private-bucket key. Display URLs are signed at read time.
-  bannerObjectKey    String?
-  thumbnailUrl       String?
-  status             ContestStatus @default(DRAFT)
+  bannerObjectKey         String?
+  thumbnailUrl            String?
+  status                  ContestStatus                 @default(DRAFT)
   // IANA zone used to interpret and display the schedule. Instants stay UTC.
-  timezone           String        @default("Asia/Kolkata")
-  startDate          DateTime
-  endDate            DateTime
+  timezone                String                        @default("Asia/Kolkata")
+  startDate               DateTime
+  endDate                 DateTime
   // Null on contests created before voting closure was stored separately.
-  votingClosesAt     DateTime?
+  votingClosesAt          DateTime?
   // Pledge monthly instance. seriesSlug has no default: a "pledge" default would
   // label every existing contest as that series. cycleMonth is YYYY-MM.
   // A template row has seriesSlug set and cycleMonth null. There is no pause
   // column: DRAFT means future generation is paused, any other status means
   // enabled. Generated months do not copy that status. configFrozenAt is set
   // on the generated month. The frozen values stay on that row.
-  seriesSlug         String?
-  cycleMonth         String?
-  isRecurringMonthly Boolean       @default(false)
-  minOverallVoters   Int           @default(10)
-  minCategoryVoters  Int           @default(5)
-  configFrozenAt     DateTime?
-  isWinnersFinalized Boolean       @default(false)
-  winnersFinalizedAt DateTime?
-  winnersData        Json?
+  seriesSlug              String?
+  cycleMonth              String?
+  isRecurringMonthly      Boolean                       @default(false)
+  minOverallVoters        Int                           @default(10)
+  minCategoryVoters       Int                           @default(5)
+  configFrozenAt          DateTime?
+  isWinnersFinalized      Boolean                       @default(false)
+  winnersFinalizedAt      DateTime?
+  winnersData             Json?
   // Frozen Pledge scoring dimensions. Null means the approved example set
   // until an admin saves a list. Overall stays on Rating.rating.
   // One Toke ReviewCategory is a different model and is not used here.
-  scoringCategories     Json?
-  combinedScoreEnabled  Boolean @default(false)
+  scoringCategories       Json?
+  combinedScoreEnabled    Boolean                       @default(false)
   // Pledge cycle settings. Null on ordinary contests and One Toke.
   // Copied from the template when a month is generated. Template edits do
   // not rewrite an existing month. There is no product default for the count
   // or the upload ceiling: Admin stores the values for that cycle.
-  winnerCount              Int?
-  maxVideoSizeMb           Int?
-  maxVideoDurationSeconds  Int?
-  allowedVideoFormats      Json?
-  rankingNeedsReview       Boolean @default(false)
-  prizeSummary       String?
-  rules              Json?
-  autoAdvanceDelayMs Int           @default(1800)
-  createdAt          DateTime      @default(now())
-  updatedAt          DateTime      @updatedAt
-  submissions        Submission[]
-  potcastsAuditions  PotcastsAuditionApplication[]
+  winnerCount             Int?
+  maxVideoSizeMb          Int?
+  maxVideoDurationSeconds Int?
+  allowedVideoFormats     Json?
+  rankingNeedsReview      Boolean                       @default(false)
+  prizeSummary            String?
+  rules                   Json?
+  autoAdvanceDelayMs      Int                           @default(1800)
+  createdAt               DateTime                      @default(now())
+  updatedAt               DateTime                      @updatedAt
+  submissions             Submission[]
+  potcastsAuditions       PotcastsAuditionApplication[]
 
   @@unique([seriesSlug, cycleMonth])
   @@index([seriesSlug, status])
@@ -819,7 +823,7 @@ model TesterAuditLog {
   targetUser    User               @relation("TesterAuditTarget", fields: [targetUserId], references: [id], onDelete: Cascade)
   applicationId String?
   application   TesterApplication? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
-  action        String             // SUBMIT, REVIEW, REQUEST_INFO, RESPOND_INFO, APPROVE, REJECT, SUSPEND, REVOKE, REINSTATE
+  action        String // SUBMIT, REVIEW, REQUEST_INFO, RESPOND_INFO, APPROVE, REJECT, SUSPEND, REVOKE, REINSTATE
   reason        String?            @db.Text
   metadata      Json?
   createdAt     DateTime           @default(now())
@@ -836,9 +840,9 @@ model TokeAuditLog {
   id         String   @id @default(uuid())
   actorId    String
   actor      User     @relation("TokeAuditActor", fields: [actorId], references: [id], onDelete: Cascade)
-  entityType String   // TESTER, APPLICATION, PRODUCT, CATEGORY, PROPOSAL, REVIEW
+  entityType String // TESTER, APPLICATION, PRODUCT, CATEGORY, PROPOSAL, REVIEW
   entityId   String
-  action     String   // CREATE, UPDATE, APPROVE, REJECT, REQUEST_CHANGES, PUBLISH, DISQUALIFY, SUSPEND, REVOKE, REINSTATE, MERGE, DEACTIVATE
+  action     String // CREATE, UPDATE, APPROVE, REJECT, REQUEST_CHANGES, PUBLISH, DISQUALIFY, SUSPEND, REVOKE, REINSTATE, MERGE, DEACTIVATE
   reason     String?  @db.Text
   details    Json?
   createdAt  DateTime @default(now())
@@ -852,13 +856,13 @@ model TokeAuditLog {
 
 // Password reset tokens for secure credential recovery
 model PasswordResetToken {
-  id         String    @id @default(uuid())
-  userId     String
-  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  tokenHash  String    @unique
-  expiresAt  DateTime
-  usedAt     DateTime?
-  createdAt  DateTime  @default(now())
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
 
   @@index([tokenHash])
   @@index([userId])
@@ -930,28 +934,28 @@ enum ZooteerAuditAction {
 }
 
 model ZooteerRoom {
-  id                 String            @id @default(uuid())
+  id                 String               @id @default(uuid())
   // Stable human-friendly join code. Invitations stay account-bound.
-  code               String            @unique
+  code               String               @unique
   name               String
-  description        String?           @db.Text
-  status             ZooteerRoomStatus @default(OPEN)
+  description        String?              @db.Text
+  status             ZooteerRoomStatus    @default(OPEN)
   hostId             String
-  host               User              @relation("ZooteerRoomHost", fields: [hostId], references: [id], onDelete: Restrict)
+  host               User                 @relation("ZooteerRoomHost", fields: [hostId], references: [id], onDelete: Restrict)
   createdById        String
-  createdBy          User              @relation("ZooteerRoomCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  maxParticipants    Int               @default(20)
-  idleTimeoutSeconds Int               @default(3600)
+  createdBy          User                 @relation("ZooteerRoomCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  maxParticipants    Int                  @default(20)
+  idleTimeoutSeconds Int                  @default(3600)
   closedAt           DateTime?
   closedById         String?
-  closedBy           User?             @relation("ZooteerRoomCloser", fields: [closedById], references: [id], onDelete: Restrict)
+  closedBy           User?                @relation("ZooteerRoomCloser", fields: [closedById], references: [id], onDelete: Restrict)
   deletedAt          DateTime?
   deletedById        String?
-  deletedBy          User?             @relation("ZooteerRoomArchiver", fields: [deletedById], references: [id], onDelete: Restrict)
+  deletedBy          User?                @relation("ZooteerRoomArchiver", fields: [deletedById], references: [id], onDelete: Restrict)
   // Unguessable LiveKit room name. Null until the first eligible media token.
-  livekitRoomName    String?           @unique
-  createdAt          DateTime          @default(now())
-  updatedAt          DateTime          @updatedAt
+  livekitRoomName    String?              @unique
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
   participants       ZooteerParticipant[]
   events             ZooteerRoomEvent[]
   auditLogs          ZooteerAuditLog[]
@@ -1024,19 +1028,19 @@ model ZooteerAuditLog {
 // index in the PZ-M03 migration (acceptedAt and revokedAt both null).
 // The raw token is never stored. expiresAt is absolute; there is no EXPIRED status.
 model ZooteerInvitation {
-  id            String    @id @default(uuid())
+  id            String      @id @default(uuid())
   roomId        String
   room          ZooteerRoom @relation(fields: [roomId], references: [id], onDelete: Restrict)
   inviteeUserId String
-  invitee       User      @relation("ZooteerInvitationInvitee", fields: [inviteeUserId], references: [id], onDelete: Restrict)
-  tokenHash     String    @unique
+  invitee       User        @relation("ZooteerInvitationInvitee", fields: [inviteeUserId], references: [id], onDelete: Restrict)
+  tokenHash     String      @unique
   expiresAt     DateTime
   acceptedAt    DateTime?
   revokedAt     DateTime?
   createdById   String
-  createdBy     User      @relation("ZooteerInvitationCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  createdBy     User        @relation("ZooteerInvitationCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
 
   @@index([roomId, createdAt])
   @@index([inviteeUserId, expiresAt])
@@ -1061,21 +1065,21 @@ enum ZooteerReportStatus {
 }
 
 model ZooteerAbuseReport {
-  id             String                 @id @default(uuid())
+  id             String                @id @default(uuid())
   roomId         String
-  room           ZooteerRoom            @relation(fields: [roomId], references: [id], onDelete: Restrict)
+  room           ZooteerRoom           @relation(fields: [roomId], references: [id], onDelete: Restrict)
   reporterId     String
-  reporter       User                   @relation("ZooteerReportReporter", fields: [reporterId], references: [id], onDelete: Restrict)
+  reporter       User                  @relation("ZooteerReportReporter", fields: [reporterId], references: [id], onDelete: Restrict)
   reportedUserId String
-  reportedUser   User                   @relation("ZooteerReportSubject", fields: [reportedUserId], references: [id], onDelete: Restrict)
+  reportedUser   User                  @relation("ZooteerReportSubject", fields: [reportedUserId], references: [id], onDelete: Restrict)
   category       ZooteerReportCategory
-  description    String?                @db.Text
-  status         ZooteerReportStatus    @default(OPEN)
-  createdAt      DateTime               @default(now())
-  updatedAt      DateTime               @updatedAt
+  description    String?               @db.Text
+  status         ZooteerReportStatus   @default(OPEN)
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
   reviewedAt     DateTime?
   reviewedById   String?
-  reviewedBy     User?                  @relation("ZooteerReportReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+  reviewedBy     User?                 @relation("ZooteerReportReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
 
   @@index([roomId, createdAt])
   @@index([status, createdAt])
@@ -1190,47 +1194,47 @@ enum DatingNotificationType {
 }
 
 model DatingProfile {
-  id                        String                   @id @default(uuid())
-  userId                    String                   @unique
-  user                      User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id                        String                      @id @default(uuid())
+  userId                    String                      @unique
+  user                      User                        @relation(fields: [userId], references: [id], onDelete: Cascade)
   displayName               String
   birthDate                 DateTime?
   statedAge                 Int?
   gender                    DatingGender
   interestedIn              String[]
-  bio                       String?                  @db.Text
-  datingIntention           DatingIntention          @default(NOT_SURE)
+  bio                       String?                     @db.Text
+  datingIntention           DatingIntention             @default(NOT_SURE)
   consumptionHabits         String[]
   favoriteStrains           String[]
-  cannabisExperienceLevel   CannabisExperienceLevel  @default(CASUAL_PUFFER)
+  cannabisExperienceLevel   CannabisExperienceLevel     @default(CASUAL_PUFFER)
   favoriteMethods           String[]
   lifestyleInterests        String[]
   city                      String
   state                     String
-  country                   String                   @default("USA")
+  country                   String                      @default("USA")
   latitudeFuzzy             Float?
   longitudeFuzzy            Float?
-  voiceIntroObjectKey       String?                  @unique
+  voiceIntroObjectKey       String?                     @unique
   voiceIntroDurationSeconds Int?
   vibeAnswers               Json?
   profilePrompts            Json?
-  verificationStatus        DatingVerificationStatus @default(UNVERIFIED)
+  verificationStatus        DatingVerificationStatus    @default(UNVERIFIED)
   verificationPhotoKey      String?
-  status                    DatingProfileStatus      @default(DRAFT)
-  isIncognito               Boolean                  @default(false)
-  isDistanceHidden          Boolean                  @default(false)
-  isAgeHidden               Boolean                  @default(false)
+  status                    DatingProfileStatus         @default(DRAFT)
+  isIncognito               Boolean                     @default(false)
+  isDistanceHidden          Boolean                     @default(false)
+  isAgeHidden               Boolean                     @default(false)
   firstName                 String?
   lastName                  String?
   genderIdentity            String?
   genderSelfDescription     String?
   sexCharacteristics        String?
-  pronouns                  String[]                 @default([])
+  pronouns                  String[]                    @default([])
   heightCm                  Int?
-  ethnicity                 String[]                 @default([])
+  ethnicity                 String[]                    @default([])
   sexuality                 String?
-  connectionTypes           String[]                 @default([])
-  cannabisVibes             String[]                 @default([])
+  connectionTypes           String[]                    @default([])
+  cannabisVibes             String[]                    @default([])
   schoolStartYear           Int?
   schoolEndYear             Int?
   educationLevel            String?
@@ -1245,21 +1249,21 @@ model DatingProfile {
   politics                  String?
   /// Per-field "Show this on my profile?" flags. Keys are DATING_VISIBILITY_KEYS.
   fieldVisibility           Json?
-  createdAt                 DateTime                 @default(now())
-  updatedAt                 DateTime                 @updatedAt
+  createdAt                 DateTime                    @default(now())
+  updatedAt                 DateTime                    @updatedAt
   photos                    DatingPhoto[]
   verificationSessions      DatingVerificationSession[]
   preferences               DatingPreferences?
-  likesSent                 DatingLike[]             @relation("DatingLikesSent")
-  likesReceived             DatingLike[]             @relation("DatingLikesReceived")
-  matchesAsLow              DatingMatch[]            @relation("DatingMatchLow")
-  matchesAsHigh             DatingMatch[]            @relation("DatingMatchHigh")
-  unmatchedMatches          DatingMatch[]            @relation("DatingMatchUnmatcher")
-  messagesSent              DatingMessage[]          @relation("DatingMessageSender")
-  blocksInitiated           DatingBlock[]            @relation("DatingBlocker")
-  blocksReceived            DatingBlock[]            @relation("DatingBlocked")
-  reportsFiled              DatingReport[]           @relation("DatingReporter")
-  reportsReceived           DatingReport[]           @relation("DatingReported")
+  likesSent                 DatingLike[]                @relation("DatingLikesSent")
+  likesReceived             DatingLike[]                @relation("DatingLikesReceived")
+  matchesAsLow              DatingMatch[]               @relation("DatingMatchLow")
+  matchesAsHigh             DatingMatch[]               @relation("DatingMatchHigh")
+  unmatchedMatches          DatingMatch[]               @relation("DatingMatchUnmatcher")
+  messagesSent              DatingMessage[]             @relation("DatingMessageSender")
+  blocksInitiated           DatingBlock[]               @relation("DatingBlocker")
+  blocksReceived            DatingBlock[]               @relation("DatingBlocked")
+  reportsFiled              DatingReport[]              @relation("DatingReporter")
+  reportsReceived           DatingReport[]              @relation("DatingReported")
   notifications             DatingNotification[]
 
   @@index([status, gender])
@@ -1498,16 +1502,16 @@ enum PotcastsAuditionStatus {
 }
 
 model PotcastsAuditionApplication {
-  id          String                  @id @default(uuid())
+  id          String                     @id @default(uuid())
   applicantId String
-  applicant   User                    @relation("PotcastsAuditionApplicant", fields: [applicantId], references: [id], onDelete: Restrict)
+  applicant   User                       @relation("PotcastsAuditionApplicant", fields: [applicantId], references: [id], onDelete: Restrict)
   contestId   String
-  contest     Contest                 @relation(fields: [contestId], references: [id], onDelete: Restrict)
-  status      PotcastsAuditionStatus  @default(SUBMITTED)
-  statement   String                  @db.Text
-  feedback    String?                 @db.Text
-  createdAt   DateTime                @default(now())
-  updatedAt   DateTime                @updatedAt
+  contest     Contest                    @relation(fields: [contestId], references: [id], onDelete: Restrict)
+  status      PotcastsAuditionStatus     @default(SUBMITTED)
+  statement   String                     @db.Text
+  feedback    String?                    @db.Text
+  createdAt   DateTime                   @default(now())
+  updatedAt   DateTime                   @updatedAt
   materials   PotcastsAuditionMaterial[]
   audits      PotcastsAuditionAudit[]
   notices     PotcastsAuditionNotice[]
@@ -1587,27 +1591,30 @@ enum PotcastsEpisodeStatus {
 }
 
 model PotcastsEpisode {
-  id              String                @id @default(uuid())
-  title           String
-  description     String?               @db.Text
-  scheduledAt     DateTime
-  durationMinutes Int
-  status          PotcastsEpisodeStatus @default(SCHEDULED)
-  hostUserId      String?
-  host            User?                 @relation("PotcastsEpisodeHost", fields: [hostUserId], references: [id], onDelete: Restrict)
-  createdById     String
-  createdBy       User                  @relation("PotcastsEpisodeCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  cancelledAt     DateTime?
-  createdAt       DateTime              @default(now())
-  updatedAt       DateTime              @updatedAt
-  audits          PotcastsEpisodeAudit[]
-  notices         PotcastsEpisodeNotice[]
-  guestIdentities PotcastsGuestIdentity[]
+  id               String                    @id @default(uuid())
+  title            String
+  description      String?                   @db.Text
+  scheduledAt      DateTime
+  durationMinutes  Int
+  status           PotcastsEpisodeStatus     @default(SCHEDULED)
+  hostUserId       String?
+  host             User?                     @relation("PotcastsEpisodeHost", fields: [hostUserId], references: [id], onDelete: Restrict)
+  createdById      String
+  createdBy        User                      @relation("PotcastsEpisodeCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  cancelledAt      DateTime?
+  createdAt        DateTime                  @default(now())
+  updatedAt        DateTime                  @updatedAt
+  audits           PotcastsEpisodeAudit[]
+  notices          PotcastsEpisodeNotice[]
+  guestIdentities  PotcastsGuestIdentity[]
   guestInvitations PotcastsInvitation[]
-  joinRequests    PotcastsJoinRequest[]
-  liveSession     PotcastsLiveSession?
-  recording       PotcastsRecording?
-  broadcast       PotcastsBroadcast?
+  joinRequests     PotcastsJoinRequest[]
+  hostIdentities   PotcastsHostIdentity[]
+  hostInvitations  PotcastsHostInvitation[]
+  hostJoinRequests PotcastsHostJoinRequest[]
+  liveSession      PotcastsLiveSession?
+  recording        PotcastsRecording?
+  broadcast        PotcastsBroadcast?
 
   @@index([status, scheduledAt])
   @@index([hostUserId])
@@ -1671,15 +1678,15 @@ enum PotcastsApproverKind {
 }
 
 model PotcastsGuestIdentity {
-  id           String             @id @default(uuid())
+  id           String                @id @default(uuid())
   episodeId    String
-  episode      PotcastsEpisode    @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+  episode      PotcastsEpisode       @relation(fields: [episodeId], references: [id], onDelete: Restrict)
   kind         PotcastsGuestKind
   userId       String?
-  user         User?              @relation("PotcastsGuestUser", fields: [userId], references: [id], onDelete: Restrict)
+  user         User?                 @relation("PotcastsGuestUser", fields: [userId], references: [id], onDelete: Restrict)
   displayName  String
   contactEmail String?
-  createdAt    DateTime           @default(now())
+  createdAt    DateTime              @default(now())
   invitation   PotcastsInvitation?
   joinRequest  PotcastsJoinRequest?
   session      PotcastsGuestSession?
@@ -1696,10 +1703,13 @@ model PotcastsInvitation {
   guestIdentity   PotcastsGuestIdentity? @relation(fields: [guestIdentityId], references: [id], onDelete: Restrict)
   kind            PotcastsInvitationKind
   boundUserId     String?
+  inviteEmail     String?
+  displayName     String?
   tokenHash       String                 @unique
   expiresAt       DateTime
   acceptedAt      DateTime?
   revokedAt       DateTime?
+  rotatedAt       DateTime?
   createdById     String
   createdBy       User                   @relation("PotcastsInvitationCreator", fields: [createdById], references: [id], onDelete: Restrict)
   createdAt       DateTime               @default(now())
@@ -1710,21 +1720,21 @@ model PotcastsInvitation {
 }
 
 model PotcastsJoinRequest {
-  id              String               @id @default(uuid())
+  id              String                @id @default(uuid())
   episodeId       String
-  episode         PotcastsEpisode      @relation(fields: [episodeId], references: [id], onDelete: Restrict)
-  guestIdentityId String               @unique
+  episode         PotcastsEpisode       @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+  guestIdentityId String                @unique
   guestIdentity   PotcastsGuestIdentity @relation(fields: [guestIdentityId], references: [id], onDelete: Restrict)
-  invitationId    String               @unique
-  invitation      PotcastsInvitation   @relation(fields: [invitationId], references: [id], onDelete: Restrict)
-  status          PotcastsJoinStatus   @default(WAITING)
+  invitationId    String                @unique
+  invitation      PotcastsInvitation    @relation(fields: [invitationId], references: [id], onDelete: Restrict)
+  status          PotcastsJoinStatus    @default(WAITING)
   approverUserId  String?
-  approver        User?                @relation("PotcastsJoinApprover", fields: [approverUserId], references: [id], onDelete: Restrict)
+  approver        User?                 @relation("PotcastsJoinApprover", fields: [approverUserId], references: [id], onDelete: Restrict)
   approverKind    PotcastsApproverKind?
-  reason          String?              @db.Text
+  reason          String?               @db.Text
   decidedAt       DateTime?
-  createdAt       DateTime             @default(now())
-  updatedAt       DateTime             @updatedAt
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
 
   @@index([episodeId, status])
   @@map("potcasts_join_requests")
@@ -1739,6 +1749,108 @@ model PotcastsGuestSession {
   createdAt       DateTime              @default(now())
 
   @@map("potcasts_guest_sessions")
+}
+
+// REV-1. Host seat is not stored on the guest invitation tables.
+// potcasts_invitations has no seat column, and PC-M03 treats every open row as the guest.
+// Partial unique indexes for one open host invitation and one active host join live in
+// 20261203183000_potcasts_host_seat only. Prisma cannot represent those WHERE clauses.
+enum PotcastsSeat {
+  HOST
+  GUEST
+}
+
+enum PotcastsParticipantKind {
+  REGISTERED
+  EXTERNAL
+}
+
+model PotcastsHostIdentity {
+  id           String                   @id @default(uuid())
+  episodeId    String
+  episode      PotcastsEpisode          @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+  kind         PotcastsParticipantKind
+  userId       String?
+  user         User?                    @relation("PotcastsHostUser", fields: [userId], references: [id], onDelete: Restrict)
+  displayName  String
+  contactEmail String?
+  createdAt    DateTime                 @default(now())
+  invitation   PotcastsHostInvitation?
+  joinRequest  PotcastsHostJoinRequest?
+  session      PotcastsHostSession?
+
+  @@index([episodeId, createdAt])
+  @@map("potcasts_host_identities")
+}
+
+model PotcastsHostInvitation {
+  id             String                   @id @default(uuid())
+  episodeId      String
+  episode        PotcastsEpisode          @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+  hostIdentityId String?                  @unique
+  hostIdentity   PotcastsHostIdentity?    @relation(fields: [hostIdentityId], references: [id], onDelete: Restrict)
+  kind           PotcastsInvitationKind
+  boundUserId    String?
+  invitee        User?                    @relation("PotcastsHostInvitationInvitee", fields: [boundUserId], references: [id], onDelete: Restrict)
+  inviteEmail    String?
+  displayName    String?
+  tokenHash      String                   @unique
+  expiresAt      DateTime
+  acceptedAt     DateTime?
+  revokedAt      DateTime?
+  rotatedAt      DateTime?
+  createdById    String
+  createdBy      User                     @relation("PotcastsHostInvitationCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt      DateTime                 @default(now())
+  joinRequest    PotcastsHostJoinRequest?
+
+  @@index([episodeId, createdAt])
+  @@map("potcasts_host_invitations")
+}
+
+model PotcastsHostJoinRequest {
+  id             String                 @id @default(uuid())
+  episodeId      String
+  episode        PotcastsEpisode        @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+  hostIdentityId String                 @unique
+  hostIdentity   PotcastsHostIdentity   @relation(fields: [hostIdentityId], references: [id], onDelete: Restrict)
+  invitationId   String                 @unique
+  invitation     PotcastsHostInvitation @relation(fields: [invitationId], references: [id], onDelete: Restrict)
+  status         PotcastsJoinStatus     @default(WAITING)
+  approverUserId String?
+  approver       User?                  @relation("PotcastsHostJoinApprover", fields: [approverUserId], references: [id], onDelete: Restrict)
+  approverKind   PotcastsApproverKind?
+  reason         String?                @db.Text
+  decidedAt      DateTime?
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  @@index([episodeId, status])
+  @@map("potcasts_host_join_requests")
+}
+
+model PotcastsHostSession {
+  id             String               @id @default(uuid())
+  hostIdentityId String               @unique
+  hostIdentity   PotcastsHostIdentity @relation(fields: [hostIdentityId], references: [id], onDelete: Cascade)
+  tokenHash      String               @unique
+  expiresAt      DateTime
+  createdAt      DateTime             @default(now())
+
+  @@map("potcasts_host_sessions")
+}
+
+// Retired invitation hashes. Lookup of a live secret stays on the invitation row.
+// A hash in this table must not become a live secret again.
+model PotcastsRetiredInvitationSecret {
+  id           String       @id @default(uuid())
+  seat         PotcastsSeat
+  invitationId String
+  tokenHash    String       @unique
+  retiredAt    DateTime     @default(now())
+
+  @@index([invitationId, retiredAt])
+  @@map("potcasts_retired_invitation_secrets")
 }
 
 // PC-M04. Separate from episode SCHEDULED/CANCELLED. No recording state.
@@ -1806,25 +1918,25 @@ enum PotcastsReplayPublication {
 }
 
 model PotcastsRecording {
-  id               String                             @id @default(uuid())
-  sessionId        String                             @unique
-  session          PotcastsLiveSession                @relation(fields: [sessionId], references: [id], onDelete: Restrict)
-  episodeId        String                             @unique
-  episode          PotcastsEpisode                    @relation(fields: [episodeId], references: [id], onDelete: Restrict)
-  processingStatus PotcastsRecordingProcessingStatus  @default(PENDING)
-  publication      PotcastsReplayPublication          @default(UNPUBLISHED)
-  egressId         String?                            @unique
+  id               String                            @id @default(uuid())
+  sessionId        String                            @unique
+  session          PotcastsLiveSession               @relation(fields: [sessionId], references: [id], onDelete: Restrict)
+  episodeId        String                            @unique
+  episode          PotcastsEpisode                   @relation(fields: [episodeId], references: [id], onDelete: Restrict)
+  processingStatus PotcastsRecordingProcessingStatus @default(PENDING)
+  publication      PotcastsReplayPublication         @default(UNPUBLISHED)
+  egressId         String?                           @unique
   objectKey        String?
-  failureReason    String?                            @db.Text
-  attemptCount     Int                                @default(0)
-  interrupted      Boolean                            @default(false)
+  failureReason    String?                           @db.Text
+  attemptCount     Int                               @default(0)
+  interrupted      Boolean                           @default(false)
   startedAt        DateTime?
   completedAt      DateTime?
   publishedAt      DateTime?
   publishedById    String?
-  publishedBy      User?                              @relation("PotcastsRecordingPublisher", fields: [publishedById], references: [id], onDelete: Restrict)
-  createdAt        DateTime                           @default(now())
-  updatedAt        DateTime                           @updatedAt
+  publishedBy      User?                             @relation("PotcastsRecordingPublisher", fields: [publishedById], references: [id], onDelete: Restrict)
+  createdAt        DateTime                          @default(now())
+  updatedAt        DateTime                          @updatedAt
   events           PotcastsRecordingEvent[]
 
   @@index([processingStatus, createdAt])

@@ -21,6 +21,7 @@ const notificationDataSchema = {
     title: { type: 'string' },
     body: { type: 'string', nullable: true },
     submissionId: { type: 'string', nullable: true },
+    episodeId: { type: 'string', nullable: true },
     readAt: { type: 'string', nullable: true },
     createdAt: { type: 'string' },
   },

@@ -14,6 +14,12 @@ function guestHeader(request: FastifyRequest): string | null {
   return token?.trim() || null;
 }
 
+function hostHeader(request: FastifyRequest): string | null {
+  const header = request.headers['x-potcasts-host-session'];
+  const token = Array.isArray(header) ? header[0] : header;
+  return token?.trim() || null;
+}
+
 const versionSchema = z.object({ version: z.string().min(1) });
 
 export class PotcastsSessionController {
@@ -50,33 +56,49 @@ export class PotcastsSessionController {
       parsed.data.version,
       request.user ?? null,
       guestHeader(request),
+      hostHeader(request),
     );
     return sendSuccess(reply, data, 'Consent recorded');
   }
 
   static async start(request: FastifyRequest, reply: FastifyReply) {
     const { episodeId } = request.params as { episodeId: string };
+    const hostSession = hostHeader(request);
     return sendSuccess(
       reply,
-      await PotcastsSessionService.start(actor(request), episodeId),
+      await PotcastsSessionService.start(
+        hostSession ? null : actor(request),
+        episodeId,
+        hostSession,
+      ),
       'Session started',
     );
   }
 
   static async end(request: FastifyRequest, reply: FastifyReply) {
     const { episodeId } = request.params as { episodeId: string };
+    const hostSession = hostHeader(request);
     return sendSuccess(
       reply,
-      await PotcastsSessionService.end(actor(request), episodeId),
+      await PotcastsSessionService.end(
+        hostSession ? null : actor(request),
+        episodeId,
+        hostSession,
+      ),
       'Session ended',
     );
   }
 
   static async interrupt(request: FastifyRequest, reply: FastifyReply) {
     const { episodeId } = request.params as { episodeId: string };
+    const hostSession = hostHeader(request);
     return sendSuccess(
       reply,
-      await PotcastsSessionService.interrupt(actor(request), episodeId),
+      await PotcastsSessionService.interrupt(
+        hostSession ? null : actor(request),
+        episodeId,
+        hostSession,
+      ),
       'Session interrupted',
     );
   }
@@ -87,6 +109,7 @@ export class PotcastsSessionController {
       episodeId,
       request.user ?? null,
       guestHeader(request),
+      hostHeader(request),
     );
     return sendSuccess(reply, data, 'Live token issued');
   }

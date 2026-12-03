@@ -101,7 +101,7 @@ describe('PC-M02 episode API', { concurrency: 1 }, () => {
 
   const when = '2026-12-20T15:00:00.000Z';
 
-  it('creates, updates, assigns only eligible hosts, and cancels once', async () => {
+    it('creates, updates, refuses direct host assignment, and cancels once', async () => {
     const admin = token(ADMIN, Role.ADMIN);
     const creator = token(CREATOR, Role.CREATOR);
 
@@ -161,15 +161,15 @@ describe('PC-M02 episode API', { concurrency: 1 }, () => {
     assert.equal(updated.statusCode, 200);
     assert.equal(updated.json().data.title, 'Pilot two');
 
-    const ineligible = await app.inject({
+    const retired = await app.inject({
       method: 'POST',
       url: `/api/v1/potcasts/admin/episodes/${EPISODE}/host`,
       headers: { authorization: `Bearer ${admin}` },
       payload: { hostUserId: CREATOR },
     });
-    assert.equal(ineligible.statusCode, 403);
+    assert.equal(retired.statusCode, 409);
     assert.equal(episodes.get(EPISODE)?.hostUserId, null);
-    assert.ok(eligibilityReads >= 1);
+    assert.equal(eligibilityReads, 0);
 
     const tooLong = await app.inject({
       method: 'PATCH',
@@ -211,27 +211,10 @@ describe('PC-M02 episode API', { concurrency: 1 }, () => {
       headers: { authorization: `Bearer ${admin}` },
       payload: { hostUserId: HOST_A },
     });
-    assert.equal(assigned.statusCode, 200);
-    assert.equal(assigned.json().data.hostUserId, HOST_A);
-
-    const again = await app.inject({
-      method: 'POST',
-      url: `/api/v1/potcasts/admin/episodes/${EPISODE}/host`,
-      headers: { authorization: `Bearer ${admin}` },
-      payload: { hostUserId: HOST_A },
-    });
-    assert.equal(again.statusCode, 200);
-    assert.equal(audits.filter((row) => row.action === 'ASSIGN_HOST').length, 1);
-
-    const replaced = await app.inject({
-      method: 'POST',
-      url: `/api/v1/potcasts/admin/episodes/${EPISODE}/host`,
-      headers: { authorization: `Bearer ${admin}` },
-      payload: { hostUserId: HOST_B },
-    });
-    assert.equal(replaced.statusCode, 200);
-    assert.equal(replaced.json().data.hostUserId, HOST_B);
-    assert.equal(notices.filter((row) => row.kind === 'ASSIGNED').length, 2);
+    assert.equal(assigned.statusCode, 409);
+    assert.equal(episodes.get(EPISODE)?.hostUserId, null);
+    assert.equal(audits.filter((row) => row.action === 'ASSIGN_HOST').length, 0);
+    assert.equal(notices.filter((row) => row.kind === 'ASSIGNED').length, 0);
 
     const detail = await app.inject({
       method: 'GET',
@@ -251,7 +234,7 @@ describe('PC-M02 episode API', { concurrency: 1 }, () => {
     const cancelAudit = audits.find((row) => row.action === 'CANCEL');
     assert.equal(cancelAudit?.previousStatus, 'SCHEDULED');
     assert.equal(cancelAudit?.newStatus, 'CANCELLED');
-    assert.equal(notices.some((row) => row.kind === 'CANCELLED' && row.userId === HOST_B), true);
+    assert.equal(notices.some((row) => row.kind === 'CANCELLED'), false);
 
     const afterCancel = await app.inject({
       method: 'PATCH',

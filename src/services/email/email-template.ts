@@ -1,3 +1,28 @@
+export function renderPotcastsInvitationEmail(input: {
+  name?: string;
+  title: string;
+  role: 'Host' | 'Guest';
+  scheduledAt: Date | null;
+  joinUrl: string;
+}): { subject: string; html: string; text: string } {
+  const when = input.scheduledAt
+    ? `${input.scheduledAt.toISOString()} UTC`
+    : 'the scheduled time on the invitation';
+  const subject = `POTCasts invitation: ${input.title}`;
+  const greeting = input.name ? `Hello ${escapeHtml(input.name)},` : 'Hello,';
+  const text = [
+    greeting,
+    '',
+    `You are invited to "${input.title}" as the ${input.role}.`,
+    `Scheduled time: ${when}.`,
+    'Further participation instructions have not been specified.',
+    'Open this secure link to respond:',
+    input.joinUrl,
+  ].join('\n');
+  const html = `<p>${greeting}</p><p>You are invited to "${escapeHtml(input.title)}" as the ${input.role}.</p><p>Scheduled time: ${escapeHtml(when)}.</p><p>Further participation instructions have not been specified.</p><p><a href="${escapeHtml(input.joinUrl)}">Open the secure invitation</a></p>`;
+  return { subject, html, text };
+}
+
 export interface ResetEmailTemplateProps {
   name?: string;
   resetUrl: string;

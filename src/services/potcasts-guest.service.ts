@@ -6,6 +6,7 @@ import {
   hashInvitationToken,
   invitationTokenHashesMatch,
 } from './zooteer-invitation-token.js';
+import { PotcastsInvitationService } from './potcasts-invitation.service.js';
 import {
   ConflictError,
   ForbiddenError,
@@ -72,36 +73,6 @@ async function requireOpenEpisode(episodeId: string) {
 }
 
 export class PotcastsGuestService {
-  static async invite(
-    adminId: string,
-    episodeId: string,
-    input: { kind: 'external' | 'registered'; userId?: string },
-  ) {
-    await requireOpenEpisode(episodeId);
-    const active = await PotcastsGuestRepository.findActiveJoin(episodeId);
-    if (active) throw new ConflictError('This episode already has a guest');
-    const open = await PotcastsGuestRepository.findOpenInvitation(episodeId);
-    if (open) throw new ConflictError('An open invitation already exists');
-    let boundUserId: string | null = null;
-    if (input.kind === 'registered') {
-      if (!input.userId)
-        throw new ValidationError('A registered guest requires a user id');
-      const user = await PotcastsGuestRepository.findUser(input.userId);
-      if (!user) throw new NotFoundError('User not found');
-      boundUserId = user.id;
-    }
-    const token = generateInvitationToken();
-    const saved = await PotcastsGuestRepository.createInvitation({
-      episodeId,
-      kind: input.kind === 'registered' ? 'ADMIN_ASSIGNMENT' : 'LINK',
-      boundUserId,
-      tokenHash: hashInvitationToken(token),
-      expiresAt: inviteExpiry(),
-      createdById: adminId,
-    });
-    return publicInvite(saved, token);
-  }
-
   static async revoke(invitationId: string, episodeId: string) {
     const rows = await PotcastsGuestRepository.listForEpisode(episodeId);
     const row = rows.find((item) => item.id === invitationId);
@@ -135,6 +106,7 @@ export class PotcastsGuestService {
     const tokenHash = hashInvitationToken(token.trim());
     const invitation = await PotcastsGuestRepository.findInvitationByHash(tokenHash);
     if (!invitation || !invitationTokenHashesMatch(invitation.tokenHash, tokenHash)) {
+      await PotcastsInvitationService.rejectHostToken(tokenHash);
       throw new NotFoundError('Invitation not found');
     }
     if (invitation.revokedAt) throw new ConflictError('This invitation was revoked');

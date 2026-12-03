@@ -2,6 +2,15 @@ import { PotcastsEpisodeStatus, PotcastsJoinStatus, Prisma } from '@prisma/clien
 import { prisma } from '../config/database.js';
 import { ConflictError } from '../utils/response.js';
 
+/** Keeps an external name entered by admin when the guest accepts. */
+export function potcastsWaitingDisplayName(
+  stored: string | null | undefined,
+  submitted: string,
+): string {
+  const kept = stored?.trim();
+  return kept || submitted;
+}
+
 const joinInclude = {
   guestIdentity: true,
   invitation: {
@@ -21,7 +30,13 @@ export class PotcastsGuestRepository {
   static findEpisode(id: string) {
     return prisma.potcastsEpisode.findUnique({
       where: { id },
-      select: { id: true, title: true, status: true, hostUserId: true },
+      select: {
+        id: true,
+        title: true,
+        status: true,
+        hostUserId: true,
+        scheduledAt: true,
+      },
     });
   }
 
@@ -52,11 +67,24 @@ export class PotcastsGuestRepository {
     episodeId: string;
     kind: 'LINK' | 'ADMIN_ASSIGNMENT';
     boundUserId: string | null;
+    inviteEmail: string | null;
+    displayName: string | null;
     tokenHash: string;
     expiresAt: Date;
     createdById: string;
   }) {
     return prisma.potcastsInvitation.create({ data: input });
+  }
+
+  static rotateInvitation(id: string, tokenHash: string, expiresAt: Date) {
+    return prisma.potcastsInvitation.update({
+      where: { id },
+      data: { tokenHash, expiresAt, rotatedAt: new Date() },
+    });
+  }
+
+  static findInvitationForEpisode(id: string, episodeId: string) {
+    return prisma.potcastsInvitation.findFirst({ where: { id, episodeId } });
   }
 
   static revokeInvitation(id: string) {
@@ -120,12 +148,19 @@ export class PotcastsGuestRepository {
       });
       if (claimed.count !== 1)
         throw new ConflictError('This invitation can no longer be used');
+      const invitation = await tx.potcastsInvitation.findUnique({
+        where: { id: input.invitationId },
+        select: { displayName: true },
+      });
       const identity = await tx.potcastsGuestIdentity.create({
         data: {
           episodeId: input.episodeId,
           kind: input.kind,
           userId: input.userId,
-          displayName: input.displayName,
+          displayName: potcastsWaitingDisplayName(
+            invitation?.displayName,
+            input.displayName,
+          ),
           contactEmail: input.contactEmail,
         },
       });

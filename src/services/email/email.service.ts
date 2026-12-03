@@ -5,7 +5,11 @@ import {
   SendEmailOptions,
   SendEmailResult,
 } from './email-provider.interface.js';
-import { renderPasswordResetEmail, renderVerificationEmail } from './email-template.js';
+import {
+  renderPasswordResetEmail,
+  renderPotcastsInvitationEmail,
+  renderVerificationEmail,
+} from './email-template.js';
 
 export class NullEmailProvider implements EmailProvider {
   name = 'null';
@@ -58,11 +62,8 @@ export class ResendEmailProvider implements EmailProvider {
       });
 
       if (!response.ok) {
-        const errorData = await response.text();
-        logger.error(
-          `[EMAIL] Resend delivery failed: HTTP ${response.status}`,
-          errorData,
-        );
+        await response.text();
+        logger.error(`[EMAIL] Resend delivery failed: HTTP ${response.status}`);
         return {
           delivered: false,
           provider: this.name,
@@ -171,5 +172,25 @@ export class EmailService {
       html,
       text,
     });
+  }
+
+  static async sendPotcastsInvitation(input: {
+    to: string;
+    name?: string;
+    title: string;
+    role: 'Host' | 'Guest';
+    scheduledAt: Date | null;
+    joinUrl: string;
+  }): Promise<SendEmailResult> {
+    const provider = this.getProvider();
+    if (!provider.isConfigured()) {
+      return {
+        delivered: false,
+        provider: provider.name,
+        error: 'No external email provider configured',
+      };
+    }
+    const { subject, html, text } = renderPotcastsInvitationEmail(input);
+    return provider.sendEmail({ to: input.to, subject, html, text });
   }
 }

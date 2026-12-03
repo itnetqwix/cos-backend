@@ -1,17 +1,20 @@
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { HTTP_STATUS } from '../config/constants.js';
-import { NotificationRecord } from '../repositories/notification.repository.js';
 import { notificationIdParamSchema } from '../schemas/notification.schema.js';
-import { NotificationService } from '../services/notification.service.js';
+import {
+  NotificationService,
+  VisibleNotification,
+} from '../services/notification.service.js';
 import { sendSuccess } from '../utils/response.js';
 
-function toNotificationView(row: NotificationRecord) {
+function toNotificationView(row: VisibleNotification) {
   return {
     id: row.id,
     type: row.type,
     title: row.title,
     body: row.body,
     submissionId: row.submissionId,
+    episodeId: row.episodeId,
     readAt: row.readAt ? row.readAt.toISOString() : null,
     createdAt: row.createdAt.toISOString(),
   };
