@@ -458,6 +458,28 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
     assert.equal(missing.statusCode, 409);
   });
 
+  it('reports the default version and refuses acceptance when consent wording is empty', async () => {
+    const previous = process.env.POTCASTS_CONSENT_TEXT;
+    process.env.POTCASTS_CONSENT_TEXT = '';
+    try {
+      const text = await app.inject({ method: 'GET', url: '/api/v1/potcasts/consent' });
+      assert.equal(text.statusCode, 200);
+      assert.equal(text.json().data.version, 'pending-1');
+      assert.equal(text.json().data.supplied, false);
+      assert.equal(text.json().data.text, '');
+      const denied = await app.inject({
+        method: 'POST',
+        url: `/api/v1/potcasts/sessions/${EPISODE}/consent`,
+        headers: { authorization: `Bearer ${bearer(HOST, Role.CREATOR)}` },
+        payload: { version: 'pending-1' },
+      });
+      assert.equal(denied.statusCode, 400);
+      assert.match(denied.json().message, /pending-1/);
+    } finally {
+      process.env.POTCASTS_CONSENT_TEXT = previous;
+    }
+  });
+
   it('refuses live preparation while the host seat is still waiting', async () => {
     PotcastsSessionRepository.findPendingHost = async () => ({ id: 'waiting-host' }) as never;
     PotcastsSessionRepository.findApprovedHost = async () => null;
