@@ -565,7 +565,7 @@ export class PotcastsInvitationService {
     if (episode.status !== 'SCHEDULED') {
       throw new ConflictError(
         episode.status === 'CANCELLED'
-          ? 'This episode is not open for guests'
+          ? 'This episode is cancelled'
           : 'This episode is not open for invitations',
       );
     }

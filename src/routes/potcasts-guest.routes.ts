@@ -90,6 +90,16 @@ export async function registerPotcastsGuestRoutes(
     { preHandler: admin, schema: ok('Invitation revoked') },
     PotcastsGuestController.revoke,
   );
+  fastify.get(
+    '/potcasts/guest/assignments',
+    { preHandler: signedIn, schema: ok('Guest assignments loaded') },
+    PotcastsGuestController.assignments,
+  );
+  fastify.post(
+    '/potcasts/guest/invitations/:invitationId/accept',
+    { preHandler: signedIn, schema: ok('Guest waiting room joined') },
+    PotcastsGuestController.acceptAccount,
+  );
   fastify.post(
     '/potcasts/guest/join',
     { preHandler: [authenticateOptional], schema: ok('Waiting room joined') },

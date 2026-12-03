@@ -94,6 +94,36 @@ export class PotcastsGuestRepository {
     });
   }
 
+  static findInvitationById(id: string) {
+    return prisma.potcastsInvitation.findUnique({ where: { id } });
+  }
+
+  static listGuestAssignments(userId: string) {
+    return prisma.potcastsInvitation.findMany({
+      where: { boundUserId: userId },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        episodeId: true,
+        displayName: true,
+        expiresAt: true,
+        acceptedAt: true,
+        revokedAt: true,
+        episode: {
+          select: { id: true, title: true, scheduledAt: true, status: true },
+        },
+        joinRequest: { select: { id: true, status: true, reason: true } },
+      },
+    });
+  }
+
+  static findGuestJoinByInvitation(invitationId: string) {
+    return prisma.potcastsJoinRequest.findUnique({
+      where: { invitationId },
+      include: { guestIdentity: true },
+    });
+  }
+
   static findInvitationByHash(tokenHash: string) {
     return prisma.potcastsInvitation.findUnique({ where: { tokenHash } });
   }

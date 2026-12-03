@@ -100,6 +100,24 @@ export class PotcastsGuestController {
     return sendSuccess(reply, data, 'Guest review recorded');
   }
 
+  static async assignments(request: FastifyRequest, reply: FastifyReply) {
+    return sendSuccess(
+      reply,
+      await PotcastsGuestService.assignments(actor(request).id),
+      'Guest assignments loaded',
+    );
+  }
+
+  static async acceptAccount(request: FastifyRequest, reply: FastifyReply) {
+    const { invitationId } = request.params as { invitationId: string };
+    return sendSuccess(
+      reply,
+      await PotcastsGuestService.acceptByAccount(actor(request), invitationId),
+      'Guest waiting room joined',
+      201,
+    );
+  }
+
   static async hostQueue(request: FastifyRequest, reply: FastifyReply) {
     return sendSuccess(
       reply,
