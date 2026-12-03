@@ -204,6 +204,34 @@ describe('REV-3 host acceptance', () => {
     assert.equal(JSON.stringify(assignments).includes(token), false);
   });
 
+  it('does not accept a host invitation after the episode is cancelled', async () => {
+    const token = `cancelled-${'b'.repeat(24)}`;
+    const invitation = {
+      id: 'host-cancelled',
+      episodeId: EPISODE,
+      boundUserId: null,
+      inviteEmail: 'outside@example.com',
+      displayName: 'Outside Host',
+      tokenHash: hashInvitationToken(token),
+      expiresAt: new Date(Date.now() + 60_000),
+      acceptedAt: null as Date | null,
+      revokedAt: null as Date | null,
+    };
+    PotcastsInvitationRepository.findHostByHash = async () => invitation as never;
+    PotcastsGuestRepository.findEpisode = async () =>
+      ({ id: EPISODE, title: 'www', status: 'CANCELLED', hostUserId: null }) as never;
+    PotcastsInvitationRepository.enterHostWaiting = async () => {
+      throw new Error('cancelled episode must not create a join');
+    };
+    await assert.rejects(
+      () => PotcastsInvitationService.acceptHostToken(token, null, null),
+      /cancelled/,
+    );
+    assert.equal(invitation.acceptedAt, null);
+    PotcastsGuestRepository.findEpisode = async () =>
+      ({ id: EPISODE, title: 'Pilot', status: 'SCHEDULED', hostUserId: null }) as never;
+  });
+
   it('rejects a blocked internal host and a person who is already the guest', async () => {
     const token = `blocked-${'f'.repeat(24)}`;
     const invitation = {

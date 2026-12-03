@@ -1,6 +1,7 @@
 import { Role } from '@prisma/client';
 import { env } from '../config/env.js';
 import { PotcastsGuestRepository } from '../repositories/potcasts-guest.repository.js';
+import { PotcastsInvitationRepository } from '../repositories/potcasts-invitation.repository.js';
 import {
   generateInvitationToken,
   hashInvitationToken,
@@ -68,9 +69,23 @@ function publicInvite(
   };
 }
 
+function guestInvitationState(row: {
+  revokedAt: Date | null;
+  acceptedAt: Date | null;
+  expiresAt: Date;
+}): 'open' | 'accepted' | 'revoked' | 'expired' {
+  if (row.revokedAt) return 'revoked';
+  if (row.acceptedAt) return 'accepted';
+  if (row.expiresAt.getTime() <= Date.now()) return 'expired';
+  return 'open';
+}
+
 async function requireOpenEpisode(episodeId: string) {
   const episode = await PotcastsGuestRepository.findEpisode(episodeId);
   if (!episode) throw new NotFoundError('Episode not found');
+  if (episode.status === 'CANCELLED') {
+    throw new ConflictError('This episode is cancelled');
+  }
   if (episode.status !== 'SCHEDULED')
     throw new ConflictError('This episode is not open for guests');
   return episode;
@@ -86,6 +101,78 @@ export class PotcastsGuestService {
     if (row.revokedAt) return row;
     const saved = await PotcastsGuestRepository.revokeInvitation(invitationId);
     return publicInvite(saved);
+  }
+
+  static async assignments(userId: string) {
+    const rows = await PotcastsGuestRepository.listGuestAssignments(userId);
+    return {
+      items: rows.map((row) => ({
+        invitationId: row.id,
+        episodeId: row.episodeId,
+        title: row.episode.title,
+        scheduledAt: row.episode.scheduledAt,
+        episodeStatus: row.episode.status,
+        invitationStatus: guestInvitationState(row),
+        joinStatus: row.joinRequest?.status ?? null,
+        reason: row.joinRequest?.reason ?? null,
+        displayName: row.displayName,
+        seat: 'GUEST' as const,
+      })),
+    };
+  }
+
+  static async acceptByAccount(actor: { id: string; role: Role }, invitationId: string) {
+    const invitation = await PotcastsGuestRepository.findInvitationById(invitationId);
+    if (!invitation) throw new NotFoundError('Invitation not found');
+    if (!invitation.boundUserId || invitation.boundUserId !== actor.id) {
+      throw new ForbiddenError('Sign in as the invited guest');
+    }
+    if (invitation.revokedAt) throw new ConflictError('This invitation was revoked');
+    const episode = await requireOpenEpisode(invitation.episodeId);
+    const user = await PotcastsInvitationRepository.findUserById(actor.id);
+    if (!user) throw new NotFoundError('User not found');
+    const occupants = await PotcastsInvitationRepository.occupants(invitation.episodeId);
+    if (occupants.some((row) => row.seat === 'HOST' && row.userId === actor.id)) {
+      throw new ConflictError('the same person cannot occupy both seats');
+    }
+    if (invitation.acceptedAt) {
+      const existing = await PotcastsGuestRepository.findGuestJoinByInvitation(
+        invitation.id,
+      );
+      if (!existing) throw new ConflictError('This invitation was already used');
+      return {
+        join: {
+          id: existing.id,
+          episodeId: existing.episodeId,
+          status: existing.status,
+          displayName: existing.guestIdentity.displayName,
+        },
+        sessionToken: null,
+      };
+    }
+    if (invitation.expiresAt.getTime() <= Date.now()) {
+      throw new ConflictError('This invitation has expired');
+    }
+    const session = generateInvitationToken();
+    const join = await PotcastsGuestRepository.enterWaiting({
+      episodeId: episode.id,
+      invitationId: invitation.id,
+      kind: 'REGISTERED',
+      userId: actor.id,
+      displayName: user.name,
+      contactEmail: invitation.inviteEmail,
+      sessionHash: hashInvitationToken(session),
+      sessionExpiresAt: inviteExpiry(),
+    });
+    return {
+      join: {
+        id: join.id,
+        episodeId: join.episodeId,
+        status: join.status,
+        displayName: join.guestIdentity.displayName,
+      },
+      sessionToken: session,
+    };
   }
 
   static async list(episodeId: string) {

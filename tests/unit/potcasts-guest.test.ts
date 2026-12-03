@@ -70,6 +70,14 @@ describe('PC-M03 guest join', { concurrency: 1 }, () => {
     };
     PotcastsGuestRepository.findInvitationByHash = async (tokenHash) =>
       (invitations.find((row) => row.tokenHash === tokenHash) ?? null) as never;
+    PotcastsGuestRepository.findInvitationById = async (id) =>
+      (invitations.find((row) => row.id === id) ?? null) as never;
+    PotcastsGuestRepository.findGuestJoinByInvitation = async (invitationId) =>
+      (joins.find(
+        (row) =>
+          (row.guestIdentity as { invitationId?: string } | undefined)?.invitationId ===
+          invitationId,
+      ) ?? null) as never;
     PotcastsGuestRepository.listForEpisode = async () =>
       invitations.map((row) => ({ ...row })) as never;
     PotcastsGuestRepository.enterWaiting = async (input) => {
@@ -315,5 +323,77 @@ describe('PC-M03 guest join', { concurrency: 1 }, () => {
       payload: { displayName: 'Ada', email: 'ada@example.com' },
     });
     assert.equal(blocked.statusCode, 409);
+    assert.match(blocked.json().message, /cancelled/);
+    assert.equal(invitations.length, 0);
+  });
+
+  it('accepts an internal guest by user id and does not accept a cancelled episode', async () => {
+    invitations.length = 0;
+    joins.length = 0;
+    episodeStatus = 'SCHEDULED';
+    const admin = token(ADMIN, Role.ADMIN);
+    const created = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/admin/episodes/${EPISODE}/guest-invitations`,
+      headers: { authorization: `Bearer ${admin}` },
+      payload: { userId: REGISTERED },
+    });
+    assert.equal(created.statusCode, 201);
+    const invitationId = created.json().data.id as string;
+    assert.equal(invitations.at(-1)?.boundUserId, REGISTERED);
+    const accepted = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/guest/invitations/${invitationId}/accept`,
+      headers: { authorization: `Bearer ${token(REGISTERED, Role.CREATOR)}` },
+    });
+    assert.equal(accepted.statusCode, 201);
+    assert.equal(accepted.json().data.join.status, 'WAITING');
+    assert.equal(accepted.json().data.join.displayName, 'Reg');
+    assert.equal(accepted.json().data.join.userId, undefined);
+    const again = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/guest/invitations/${invitationId}/accept`,
+      headers: { authorization: `Bearer ${token(REGISTERED, Role.CREATOR)}` },
+    });
+    assert.equal(again.statusCode, 201);
+    assert.equal(joins.length, 1);
+
+    invitations.length = 0;
+    joins.length = 0;
+    PotcastsInvitationRepository.occupants = async () => [
+      { seat: 'HOST', userId: REGISTERED, email: 'reg@example.com', source: 'legacy-host' },
+    ];
+    const same = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/admin/episodes/${EPISODE}/guest-invitations`,
+      headers: { authorization: `Bearer ${admin}` },
+      payload: { userId: REGISTERED },
+    });
+    assert.equal(same.statusCode, 409);
+    PotcastsInvitationRepository.occupants = async () => [
+      { seat: 'HOST', userId: HOST, email: 'host@example.com', source: 'legacy-host' },
+    ];
+
+    invitations.push({
+      id: 'inv-cancelled',
+      episodeId: EPISODE,
+      boundUserId: REGISTERED,
+      inviteEmail: 'reg@example.com',
+      displayName: null,
+      expiresAt: new Date(Date.now() + 60_000),
+      acceptedAt: null,
+      revokedAt: null,
+    });
+    episodeStatus = 'CANCELLED';
+    const denied = await app.inject({
+      method: 'POST',
+      url: '/api/v1/potcasts/guest/invitations/inv-cancelled/accept',
+      headers: { authorization: `Bearer ${token(REGISTERED, Role.CREATOR)}` },
+    });
+    assert.equal(denied.statusCode, 409);
+    assert.match(denied.json().message, /cancelled/);
+    assert.equal(invitations[0]?.acceptedAt, null);
+    assert.equal(joins.length, 0);
+    episodeStatus = 'SCHEDULED';
   });
 });
