@@ -14,7 +14,7 @@ import {
   type VerifiedEgressEvent,
 } from '../../src/services/potcasts-egress.js';
 import { setRecordingDeliverySigner } from '../../src/services/potcasts-recording-delivery.js';
-import { awsDestinationReady } from '../../src/services/potcasts-egress.js';
+import { awsDestinationReady, potcastsS3Configured } from '../../src/services/potcasts-egress.js';
 import {
   decideProcessingUpdate,
   PotcastsRecordingService,
@@ -39,6 +39,14 @@ describe('PC-M05 recording decisions', () => {
       awsDestinationReady({ region: 'us-east-2', bucket: 'media', accessKeyId: 'key', secretAccessKey: 'secret' }),
       true,
     );
+    const previous = process.env.POTCASTS_EGRESS_ROLE_ARN;
+    process.env.POTCASTS_EGRESS_ROLE_ARN = 'arn:aws:iam::449112696823:role/ripskis-potcasts-egress';
+    try {
+      assert.equal(potcastsS3Configured(), true);
+    } finally {
+      if (previous === undefined) delete process.env.POTCASTS_EGRESS_ROLE_ARN;
+      else process.env.POTCASTS_EGRESS_ROLE_ARN = previous;
+    }
   });
 
   it('does not treat an egress start state as a finished recording', () => {
