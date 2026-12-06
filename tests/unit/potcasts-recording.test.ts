@@ -14,6 +14,7 @@ import {
   type VerifiedEgressEvent,
 } from '../../src/services/potcasts-egress.js';
 import { setRecordingDeliverySigner } from '../../src/services/potcasts-recording-delivery.js';
+import { awsDestinationReady } from '../../src/services/potcasts-egress.js';
 import {
   decideProcessingUpdate,
   PotcastsRecordingService,
@@ -29,6 +30,17 @@ const CREATOR = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const OBJECT_KEY = `potcasts/recordings/${SESSION}/1.mp4`;
 
 describe('PC-M05 recording decisions', () => {
+  it('requires the region, bucket, access key, and secret before an egress upload', () => {
+    assert.equal(
+      awsDestinationReady({ region: 'us-east-2', bucket: 'media', accessKeyId: '', secretAccessKey: 'secret' }),
+      false,
+    );
+    assert.equal(
+      awsDestinationReady({ region: 'us-east-2', bucket: 'media', accessKeyId: 'key', secretAccessKey: 'secret' }),
+      true,
+    );
+  });
+
   it('does not treat an egress start state as a finished recording', () => {
     const next = decideProcessingUpdate(
       { processingStatus: PotcastsRecordingProcessingStatus.STARTING, objectKey: OBJECT_KEY },

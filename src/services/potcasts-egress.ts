@@ -53,13 +53,27 @@ export function potcastsEgressWebhookUrl(): string | null {
   return `${origin}/api/v1/potcasts/livekit/egress-webhook`;
 }
 
-export function recordingDestinationConfigured(): boolean {
+export function awsDestinationReady(input: {
+  region?: string | null;
+  bucket?: string | null;
+  accessKeyId?: string | null;
+  secretAccessKey?: string | null;
+}): boolean {
   return Boolean(
-    env.AWS_REGION.trim() &&
-    env.AWS_S3_BUCKET.trim() &&
-    env.AWS_ACCESS_KEY_ID.trim() &&
-    env.AWS_SECRET_ACCESS_KEY.trim(),
+    input.region?.trim() &&
+    input.bucket?.trim() &&
+    input.accessKeyId?.trim() &&
+    input.secretAccessKey?.trim(),
   );
+}
+
+export function recordingDestinationConfigured(): boolean {
+  return awsDestinationReady({
+    region: env.AWS_REGION,
+    bucket: env.AWS_S3_BUCKET,
+    accessKeyId: env.AWS_ACCESS_KEY_ID,
+    secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
+  });
 }
 
 function httpHost(url: string): string {
