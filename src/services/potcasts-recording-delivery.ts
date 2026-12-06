@@ -37,25 +37,23 @@ class S3RecordingDelivery implements RecordingDeliverySigner {
     if (!isPotcastsRecordingObjectKey(objectKey)) {
       throw new ValidationError('Recording file is not available');
     }
-    if (
-      !env.AWS_REGION.trim() ||
-      !env.AWS_S3_BUCKET.trim() ||
-      !env.AWS_ACCESS_KEY_ID.trim() ||
-      !env.AWS_SECRET_ACCESS_KEY.trim()
-    ) {
+    if (!env.AWS_REGION.trim() || !env.AWS_S3_BUCKET.trim()) {
       throw new AppError(
         'Recording delivery is not configured',
         HTTP_STATUS.SERVICE_UNAVAILABLE,
       );
     }
     const expiresInSeconds = VIDEO_CONSTRAINTS.PRESIGN_EXPIRES_SECONDS;
-    const client = new S3Client({
-      region: env.AWS_REGION,
-      credentials: {
-        accessKeyId: env.AWS_ACCESS_KEY_ID,
-        secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-      },
-    });
+    const client =
+      env.AWS_ACCESS_KEY_ID.trim() && env.AWS_SECRET_ACCESS_KEY.trim()
+        ? new S3Client({
+            region: env.AWS_REGION,
+            credentials: {
+              accessKeyId: env.AWS_ACCESS_KEY_ID,
+              secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
+            },
+          })
+        : new S3Client({ region: env.AWS_REGION });
     const url = await getSignedUrl(
       client,
       new GetObjectCommand({

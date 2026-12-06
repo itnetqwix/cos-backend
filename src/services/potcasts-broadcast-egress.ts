@@ -2,14 +2,13 @@ import {
   EgressClient,
   EgressInfo,
   EgressStatus,
-  S3Upload,
   SegmentedFileOutput,
   SegmentedFileProtocol,
   WebhookConfig,
   WebhookReceiver,
 } from 'livekit-server-sdk';
 import { env } from '../config/env.js';
-import { awsDestinationReady } from './potcasts-egress.js';
+import { potcastsS3Configured, potcastsS3Upload } from './potcasts-egress.js';
 import { liveKitNotConfigured, liveKitSettings } from './zooteer-livekit.js';
 
 export type BroadcastJobStatus =
@@ -54,12 +53,7 @@ export function potcastsBroadcastWebhookUrl(): string | null {
 }
 
 export function broadcastDestinationConfigured(): boolean {
-  return awsDestinationReady({
-    region: env.AWS_REGION,
-    bucket: env.AWS_S3_BUCKET,
-    accessKeyId: env.AWS_ACCESS_KEY_ID,
-    secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
-  });
+  return potcastsS3Configured();
 }
 
 export function broadcastPlaylistKey(sessionId: string, attempt: number): string {
@@ -122,21 +116,19 @@ class ServerPotcastsBroadcastGateway implements PotcastsBroadcastGateway {
     if (!broadcastDestinationConfigured()) {
       throw new Error('S3 broadcast destination is not configured');
     }
+    const archivePlaylist = input.playlistName.endsWith('live.m3u8')
+      ? input.playlistName.replace(/live\.m3u8$/, 'vod.m3u8')
+      : `${input.playlistName}.vod.m3u8`;
     const output = new SegmentedFileOutput({
       protocol: SegmentedFileProtocol.HLS_PROTOCOL,
       filenamePrefix: input.filenamePrefix,
-      playlistName: input.playlistName,
+      playlistName: archivePlaylist,
       livePlaylistName: input.playlistName,
       segmentDuration: POTCASTS_HLS_SEGMENT_SECONDS,
       disableManifest: true,
       output: {
         case: 's3',
-        value: new S3Upload({
-          accessKey: env.AWS_ACCESS_KEY_ID,
-          secret: env.AWS_SECRET_ACCESS_KEY,
-          region: env.AWS_REGION,
-          bucket: env.AWS_S3_BUCKET,
-        }),
+        value: await potcastsS3Upload(),
       },
     });
     const webhooks = input.webhookUrl

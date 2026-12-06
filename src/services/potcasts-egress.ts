@@ -1,3 +1,5 @@
+import { S3Client } from '@aws-sdk/client-s3';
+import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts';
 import {
   EgressClient,
   EgressInfo,
@@ -67,12 +69,73 @@ export function awsDestinationReady(input: {
   );
 }
 
+export function potcastsEgressRoleArn(): string {
+  return (process.env.POTCASTS_EGRESS_ROLE_ARN || '').trim();
+}
+
+/** Static keys or a role the API can assume. The role is for LiveKit Cloud, not an EC2 profile by itself. */
+export function potcastsS3Configured(): boolean {
+  const region = env.AWS_REGION.trim();
+  const bucket = env.AWS_S3_BUCKET.trim();
+  if (!region || !bucket) return false;
+  return (
+    awsDestinationReady({
+      region,
+      bucket,
+      accessKeyId: env.AWS_ACCESS_KEY_ID,
+      secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
+    }) || Boolean(potcastsEgressRoleArn())
+  );
+}
+
 export function recordingDestinationConfigured(): boolean {
-  return awsDestinationReady({
-    region: env.AWS_REGION,
-    bucket: env.AWS_S3_BUCKET,
-    accessKeyId: env.AWS_ACCESS_KEY_ID,
-    secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
+  return potcastsS3Configured();
+}
+
+export async function potcastsS3Upload(): Promise<S3Upload> {
+  const region = env.AWS_REGION.trim();
+  const bucket = env.AWS_S3_BUCKET.trim();
+  if (!region || !bucket) throw new Error('S3 recording destination is not configured');
+  const roleArn = potcastsEgressRoleArn();
+  if (
+    !roleArn &&
+    awsDestinationReady({
+      region,
+      bucket,
+      accessKeyId: env.AWS_ACCESS_KEY_ID,
+      secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
+    })
+  ) {
+    return new S3Upload({
+      accessKey: env.AWS_ACCESS_KEY_ID,
+      secret: env.AWS_SECRET_ACCESS_KEY,
+      sessionToken: process.env.AWS_SESSION_TOKEN || '',
+      region,
+      bucket,
+    });
+  }
+  if (!roleArn) throw new Error('S3 recording destination is not configured');
+  const base = new S3Client({ region });
+  const provider = base.config.credentials;
+  if (!provider) throw new Error('S3 recording destination is not configured');
+  const current = await provider();
+  const assumed = await new STSClient({ region, credentials: current }).send(
+    new AssumeRoleCommand({
+      RoleArn: roleArn,
+      RoleSessionName: 'potcasts-egress',
+      DurationSeconds: 14400,
+    }),
+  );
+  const creds = assumed.Credentials;
+  if (!creds?.AccessKeyId || !creds.SecretAccessKey || !creds.SessionToken) {
+    throw new Error('S3 recording destination is not configured');
+  }
+  return new S3Upload({
+    accessKey: creds.AccessKeyId,
+    secret: creds.SecretAccessKey,
+    sessionToken: creds.SessionToken,
+    region,
+    bucket,
   });
 }
 
@@ -135,12 +198,7 @@ class ServerPotcastsEgressGateway implements PotcastsEgressGateway {
       disableManifest: true,
       output: {
         case: 's3',
-        value: new S3Upload({
-          accessKey: env.AWS_ACCESS_KEY_ID,
-          secret: env.AWS_SECRET_ACCESS_KEY,
-          region: env.AWS_REGION,
-          bucket: env.AWS_S3_BUCKET,
-        }),
+        value: await potcastsS3Upload(),
       },
     });
     const webhooks = input.webhookUrl
