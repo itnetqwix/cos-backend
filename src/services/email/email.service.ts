@@ -8,6 +8,7 @@ import {
 import {
   renderPasswordResetEmail,
   renderPotcastsInvitationEmail,
+  renderPotcastsJoinReadyEmail,
   renderVerificationEmail,
 } from './email-template.js';
 
@@ -191,6 +192,25 @@ export class EmailService {
       };
     }
     const { subject, html, text } = renderPotcastsInvitationEmail(input);
+    return provider.sendEmail({ to: input.to, subject, html, text });
+  }
+
+  static async sendPotcastsJoinReady(input: {
+    to: string;
+    name?: string;
+    title: string;
+    role: 'Host' | 'Guest';
+    dashboardUrl: string;
+  }): Promise<SendEmailResult> {
+    const provider = this.getProvider();
+    if (!provider.isConfigured()) {
+      return {
+        delivered: false,
+        provider: provider.name,
+        error: 'No external email provider configured',
+      };
+    }
+    const { subject, html, text } = renderPotcastsJoinReadyEmail(input);
     return provider.sendEmail({ to: input.to, subject, html, text });
   }
 }

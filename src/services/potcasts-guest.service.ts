@@ -14,6 +14,8 @@ import {
   NotFoundError,
   ValidationError,
 } from '../utils/response.js';
+import { joinAllowed, participantWorkflow } from './potcasts-workflow.js';
+import { PotcastsSessionRepository } from '../repositories/potcasts-session.repository.js';
 
 const NAME_MAX = 80;
 
@@ -106,18 +108,31 @@ export class PotcastsGuestService {
   static async assignments(userId: string) {
     const rows = await PotcastsGuestRepository.listGuestAssignments(userId);
     return {
-      items: rows.map((row) => ({
-        invitationId: row.id,
-        episodeId: row.episodeId,
-        title: row.episode.title,
-        scheduledAt: row.episode.scheduledAt,
-        episodeStatus: row.episode.status,
-        invitationStatus: guestInvitationState(row),
-        joinStatus: row.joinRequest?.status ?? null,
-        reason: row.joinRequest?.reason ?? null,
-        displayName: row.displayName,
-        seat: 'GUEST' as const,
-      })),
+      items: rows.map((row) => {
+        const workflowStatus = participantWorkflow({
+          invitationStatus: guestInvitationState(row),
+          joinStatus: row.joinRequest?.status ?? null,
+          episodeStatus: row.episode.status,
+          scheduledAt: row.episode.scheduledAt,
+          sessionStatus: row.episode.liveSession?.status ?? null,
+          now: new Date(),
+        });
+        return {
+          invitationId: row.id,
+          episodeId: row.episodeId,
+          title: row.episode.title,
+          scheduledAt: row.episode.scheduledAt,
+          episodeStatus: row.episode.status,
+          invitationStatus: guestInvitationState(row),
+          joinStatus: row.joinRequest?.status ?? null,
+          reason: row.joinRequest?.reason ?? null,
+          displayName: row.displayName,
+          seat: 'GUEST' as const,
+          sessionStatus: row.episode.liveSession?.status ?? null,
+          workflowStatus,
+          joinAllowed: joinAllowed(workflowStatus),
+        };
+      }),
     };
   }
 
@@ -240,7 +255,8 @@ export class PotcastsGuestService {
       throw new ConflictError('This guest session has expired');
     const join = session.guestIdentity.joinRequest;
     if (!join) throw new NotFoundError('Waiting room entry not found');
-    return join;
+    const live = await PotcastsSessionRepository.findByEpisode(join.episodeId);
+    return { ...join, sessionStatus: live?.status ?? null };
   }
 
   static async decide(

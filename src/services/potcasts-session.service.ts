@@ -24,6 +24,7 @@ import {
 } from './potcasts-livekit.js';
 import { PotcastsRecordingService } from './potcasts-recording.service.js';
 import { PotcastsBroadcastService } from './potcasts-broadcast.service.js';
+import { isEpisodeExpired, joinWindowOpen } from './potcasts-workflow.js';
 
 /** Reads process env at call time so a test can supply fixture wording. Not legal copy. */
 export function currentConsent(): { version: string; text: string; supplied: boolean } {
@@ -56,6 +57,38 @@ async function requireScheduledEpisode(episodeId: string) {
   if (episode.status !== 'SCHEDULED')
     throw new ConflictError('This episode is not scheduled');
   return episode;
+}
+
+function scheduledInstant(episode: { scheduledAt?: Date | string | null }): Date | null {
+  if (!episode.scheduledAt) return null;
+  const date =
+    episode.scheduledAt instanceof Date
+      ? episode.scheduledAt
+      : new Date(episode.scheduledAt);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function assertJoinWindow(
+  episode: {
+    scheduledAt?: Date | string | null;
+  },
+  sessionStatus: string | null,
+) {
+  if (sessionStatus === 'ENDED') throw new ConflictError('This session has ended');
+  if (sessionStatus === 'INTERRUPTED') {
+    throw new ConflictError('This session was interrupted');
+  }
+  if (sessionStatus === 'LIVE') return;
+  const scheduledAt = scheduledInstant(episode);
+  if (!scheduledAt) {
+    throw new ConflictError('Joining opens 5 minutes before the scheduled session');
+  }
+  if (isEpisodeExpired({ scheduledAt, now: new Date(), sessionStatus })) {
+    throw new ConflictError('This episode has expired');
+  }
+  if (!joinWindowOpen(scheduledAt, new Date())) {
+    throw new ConflictError('Joining opens 5 minutes before the scheduled session');
+  }
 }
 
 type ReadyHost =
@@ -217,42 +250,10 @@ export class PotcastsSessionService {
     if (!(await this.hostMayControl(actor, host, hostSessionToken))) {
       throw new ForbiddenError('You cannot start this session');
     }
-    const guest = await requireApprovedGuest(episodeId);
-    const session = await this.get(episodeId);
-    const consent = currentConsent();
-    const ready =
-      hasConsent(session.consents, hostParticipantKey(host), consent.version) &&
-      hasConsent(session.consents, guestKey(guest.guestIdentityId), consent.version);
-    if (!ready || session.status !== PotcastsLiveSessionStatus.READY) {
-      throw new ConflictError(
-        'Both participants must accept the current consent text first',
-      );
-    }
-    const room = session.livekitRoomName ?? generatePotcastsRoomName();
-    if (!room.startsWith('pc_'))
-      throw new ConflictError('Session room is not a POTCasts room');
-    await potcastsRoomGateway().createRoom(room, POTCASTS_ROOM_PARTICIPANT_CAP);
-    const changed = await PotcastsSessionRepository.setStatus({
-      episodeId,
-      from: [PotcastsLiveSessionStatus.READY],
-      status: PotcastsLiveSessionStatus.LIVE,
-      livekitRoomName: room,
-      startedAt: new Date(),
-      endedAt: null,
-    });
-    if (changed.count !== 1) throw new ConflictError('This session cannot be started');
-    const live = await this.get(episodeId);
-    await PotcastsRecordingService.onSessionLive({
-      sessionId: live.id,
-      episodeId,
-      roomName: room,
-    });
-    // PC-M06 starts its own HLS egress. It does not change the recording call above.
-    await PotcastsBroadcastService.onSessionLive({
-      sessionId: live.id,
-      episodeId,
-      roomName: room,
-    });
+    await requireApprovedGuest(episodeId);
+    const existing = await PotcastsSessionRepository.findByEpisode(episodeId);
+    assertJoinWindow(episode, existing?.status ?? null);
+    await this.ensureLive(episodeId);
     return this.get(episodeId);
   }
 
@@ -260,13 +261,17 @@ export class PotcastsSessionService {
     actor: Actor | null,
     episodeId: string,
     hostSessionToken: string | null = null,
+    guestSessionToken: string | null = null,
   ) {
-    await this.authorizeControl(actor, episodeId, hostSessionToken);
-    return this.finish(episodeId, PotcastsLiveSessionStatus.ENDED, [
-      PotcastsLiveSessionStatus.LIVE,
-      PotcastsLiveSessionStatus.READY,
-      PotcastsLiveSessionStatus.INTERRUPTED,
-    ]);
+    if (actor?.role === Role.ADMIN && !hostSessionToken && !guestSessionToken) {
+      return this.finish(episodeId, PotcastsLiveSessionStatus.ENDED, [
+        PotcastsLiveSessionStatus.LIVE,
+        PotcastsLiveSessionStatus.READY,
+        PotcastsLiveSessionStatus.INTERRUPTED,
+        PotcastsLiveSessionStatus.PREPARING,
+      ]);
+    }
+    return this.confirmSeat(episodeId, actor, guestSessionToken, hostSessionToken);
   }
 
   static async interrupt(
@@ -289,13 +294,8 @@ export class PotcastsSessionService {
     const episode = await requireScheduledEpisode(episodeId);
     await requireReadyHost(episode);
     const guest = await requireApprovedGuest(episodeId);
-    const session = await this.get(episodeId);
-    if (session.status !== PotcastsLiveSessionStatus.LIVE || !session.livekitRoomName) {
-      throw new ConflictError('The live session has not started');
-    }
-    if (!session.livekitRoomName.startsWith('pc_')) {
-      throw new ConflictError('Session room is not a POTCasts room');
-    }
+    const existing = await PotcastsSessionRepository.findByEpisode(episodeId);
+    assertJoinWindow(episode, existing?.status ?? null);
     const who = await this.participant(
       episode,
       guest,
@@ -303,9 +303,12 @@ export class PotcastsSessionService {
       guestSessionToken,
       hostSessionToken,
     );
-    const consent = currentConsent();
-    if (!hasConsent(session.consents, who.key, consent.version)) {
-      throw new ForbiddenError('Current consent is required before a live token');
+    const session = await this.ensureLive(episodeId);
+    if (session.status !== PotcastsLiveSessionStatus.LIVE || !session.livekitRoomName) {
+      throw new ConflictError('The live session has not started');
+    }
+    if (!session.livekitRoomName.startsWith('pc_')) {
+      throw new ConflictError('Session room is not a POTCasts room');
     }
     const issued = await potcastsRoomGateway().issueToken({
       identity: who.key,
@@ -347,6 +350,96 @@ export class PotcastsSessionService {
     const host = await requireReadyHost(episode);
     if (!(await this.hostMayControl(actor, host, hostSessionToken))) {
       throw new ForbiddenError('You cannot change this session');
+    }
+  }
+
+  private static async ensureLive(episodeId: string) {
+    let session = await PotcastsSessionRepository.findByEpisode(episodeId);
+    if (!session) {
+      try {
+        session = await PotcastsSessionRepository.create(episodeId);
+      } catch {
+        session = await PotcastsSessionRepository.findByEpisode(episodeId);
+      }
+    }
+    if (!session) throw new ConflictError('This session cannot be started');
+    if (session.status === PotcastsLiveSessionStatus.ENDED) {
+      throw new ConflictError('This session has ended');
+    }
+    if (session.status === PotcastsLiveSessionStatus.INTERRUPTED) {
+      throw new ConflictError('This session was interrupted');
+    }
+    if (
+      session.status === PotcastsLiveSessionStatus.LIVE &&
+      session.livekitRoomName?.startsWith('pc_')
+    ) {
+      return session;
+    }
+    const room = session.livekitRoomName ?? generatePotcastsRoomName();
+    if (!room.startsWith('pc_')) {
+      throw new ConflictError('Session room is not a POTCasts room');
+    }
+    await potcastsRoomGateway().createRoom(room, POTCASTS_ROOM_PARTICIPANT_CAP);
+    const changed = await PotcastsSessionRepository.setStatus({
+      episodeId,
+      from: [PotcastsLiveSessionStatus.PREPARING, PotcastsLiveSessionStatus.READY],
+      status: PotcastsLiveSessionStatus.LIVE,
+      livekitRoomName: room,
+      startedAt: new Date(),
+      endedAt: null,
+    });
+    if (changed.count === 1) {
+      const live = await this.get(episodeId);
+      await PotcastsRecordingService.onSessionLive({
+        sessionId: live.id,
+        episodeId,
+        roomName: room,
+      });
+      await PotcastsBroadcastService.onSessionLive({
+        sessionId: live.id,
+        episodeId,
+        roomName: room,
+      });
+    }
+    return this.get(episodeId);
+  }
+
+  private static async confirmSeat(
+    episodeId: string,
+    actor: Actor | null,
+    guestSessionToken: string | null,
+    hostSessionToken: string | null,
+  ) {
+    const episode = await requireScheduledEpisode(episodeId);
+    const guest = await requireApprovedGuest(episodeId);
+    const existing = await PotcastsSessionRepository.findByEpisode(episodeId);
+    if (!existing || existing.status !== PotcastsLiveSessionStatus.LIVE) {
+      throw new ConflictError('The live session has not started');
+    }
+    const who = await this.participant(
+      episode,
+      guest,
+      actor,
+      guestSessionToken,
+      hostSessionToken,
+    );
+    const seat = who.kind === PotcastsConsentParticipant.HOST ? 'host' : 'guest';
+    await PotcastsSessionRepository.markSeatEnded(episodeId, seat);
+    const fresh = await this.get(episodeId);
+    const hostEnded = Boolean((fresh as { hostEndedAt?: Date | null }).hostEndedAt);
+    const guestEnded = Boolean((fresh as { guestEndedAt?: Date | null }).guestEndedAt);
+    if (fresh.status === PotcastsLiveSessionStatus.ENDED) return fresh;
+    if (!hostEnded || !guestEnded) return fresh;
+    try {
+      return await this.finish(episodeId, PotcastsLiveSessionStatus.ENDED, [
+        PotcastsLiveSessionStatus.LIVE,
+      ]);
+    } catch (error) {
+      if (error instanceof ConflictError) {
+        const current = await this.get(episodeId);
+        if (current.status === PotcastsLiveSessionStatus.ENDED) return current;
+      }
+      throw error;
     }
   }
 

@@ -1615,6 +1615,7 @@ model PotcastsEpisode {
   liveSession      PotcastsLiveSession?
   recording        PotcastsRecording?
   broadcast        PotcastsBroadcast?
+  deliveryClaims   PotcastsDeliveryClaim[]
 
   @@index([status, scheduledAt])
   @@index([hostUserId])
@@ -1876,6 +1877,8 @@ model PotcastsLiveSession {
   livekitRoomName String?                   @unique
   startedAt       DateTime?
   endedAt         DateTime?
+  hostEndedAt     DateTime?
+  guestEndedAt    DateTime?
   createdAt       DateTime                  @default(now())
   updatedAt       DateTime                  @updatedAt
   consents        PotcastsConsent[]
@@ -1898,6 +1901,22 @@ model PotcastsConsent {
   @@unique([sessionId, participantKey, consentVersion])
   @@index([sessionId, consentVersion])
   @@map("potcasts_consents")
+}
+
+// One claim per recipient, seat, channel, and kind. A repeat scheduler run does not send again.
+model PotcastsDeliveryClaim {
+  id            String          @id @default(uuid())
+  episodeId     String
+  episode       PotcastsEpisode @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  seat          PotcastsSeat
+  channel       String
+  recipientKey  String
+  kind          String
+  createdAt     DateTime        @default(now())
+
+  @@unique([episodeId, seat, channel, recipientKey, kind])
+  @@index([episodeId])
+  @@map("potcasts_delivery_claims")
 }
 
 // PC-M05. Processing and publication are not episode status and not live-session status.

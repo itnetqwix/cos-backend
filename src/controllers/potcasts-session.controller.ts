@@ -78,12 +78,14 @@ export class PotcastsSessionController {
   static async end(request: FastifyRequest, reply: FastifyReply) {
     const { episodeId } = request.params as { episodeId: string };
     const hostSession = hostHeader(request);
+    const guestSession = guestHeader(request);
     return sendSuccess(
       reply,
       await PotcastsSessionService.end(
-        hostSession ? null : actor(request),
+        hostSession || guestSession ? null : actor(request),
         episodeId,
         hostSession,
+        guestSession,
       ),
       'Session ended',
     );

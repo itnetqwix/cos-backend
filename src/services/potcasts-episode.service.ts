@@ -1,6 +1,7 @@
 import { PotcastsEpisodeStatus } from '@prisma/client';
 import { PotcastsEpisodeRepository } from '../repositories/potcasts-episode.repository.js';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/response.js';
+import { episodeWorkflowStatus } from './potcasts-workflow.js';
 
 /** ponytail: 24h ceiling, raise when a product duration limit exists. */
 export const EPISODE_DURATION_MAX_MINUTES = 1440;
@@ -52,15 +53,31 @@ export function assertScheduled(status: PotcastsEpisodeStatus): void {
   }
 }
 
+function withWorkflow<
+  T extends { status: string; scheduledAt: Date; liveSession: { status: string } | null },
+>(episode: T) {
+  const { liveSession, ...rest } = episode;
+  return {
+    ...rest,
+    workflowStatus: episodeWorkflowStatus({
+      episodeStatus: episode.status,
+      scheduledAt: episode.scheduledAt,
+      sessionStatus: liveSession?.status ?? null,
+      now: new Date(),
+    }),
+  };
+}
+
 export class PotcastsEpisodeService {
-  static list() {
-    return PotcastsEpisodeRepository.list();
+  static async list() {
+    const rows = await PotcastsEpisodeRepository.list();
+    return rows.map((row) => withWorkflow(row));
   }
 
   static async get(episodeId: string) {
     const episode = await PotcastsEpisodeRepository.findById(episodeId);
     if (!episode) throw new NotFoundError('Episode not found');
-    return episode;
+    return withWorkflow(episode);
   }
 
   static listEligibleHosts() {

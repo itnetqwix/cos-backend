@@ -14,7 +14,13 @@ export class PotcastsSessionRepository {
   static findEpisode(id: string) {
     return prisma.potcastsEpisode.findUnique({
       where: { id },
-      select: { id: true, title: true, status: true, hostUserId: true },
+      select: {
+        id: true,
+        title: true,
+        status: true,
+        hostUserId: true,
+        scheduledAt: true,
+      },
     });
   }
 
@@ -90,6 +96,20 @@ export class PotcastsSessionRepository {
         ...(input.startedAt !== undefined ? { startedAt: input.startedAt } : {}),
         ...(input.endedAt !== undefined ? { endedAt: input.endedAt } : {}),
       },
+    });
+  }
+
+  static markSeatEnded(episodeId: string, seat: 'host' | 'guest') {
+    const now = new Date();
+    if (seat === 'host') {
+      return prisma.potcastsLiveSession.updateMany({
+        where: { episodeId, hostEndedAt: null },
+        data: { hostEndedAt: now },
+      });
+    }
+    return prisma.potcastsLiveSession.updateMany({
+      where: { episodeId, guestEndedAt: null },
+      data: { guestEndedAt: now },
     });
   }
 }

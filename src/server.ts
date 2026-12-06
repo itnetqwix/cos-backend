@@ -1,11 +1,16 @@
 import { buildApp } from './app.js';
 import { env } from './config/env.js';
+import {
+  startPotcastsJoinWindowScheduler,
+  stopPotcastsJoinWindowScheduler,
+} from './services/potcasts-join-window.service.js';
 
 const start = async () => {
   try {
     const app = await buildApp();
     const port = env.PORT;
     await app.listen({ port, host: '0.0.0.0' });
+    startPotcastsJoinWindowScheduler();
 
     console.log(`\n🚀 Server listening atu http://localhost:${port}`);
     console.log(`📖 Swagger API Documentation at http://localhost:${port}/docs\n`);
@@ -16,6 +21,7 @@ const start = async () => {
       process.on(signal, async () => {
         console.log(`\n🛑 Received ${signal}, closing server gracefully...`);
         try {
+          stopPotcastsJoinWindowScheduler();
           await app.close();
           console.log('✅ Server closed cleanly.');
           process.exit(0);

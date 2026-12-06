@@ -40,6 +40,8 @@ interface SubmissionRef {
 
 function episodeTitle(kind: string): string {
   if (kind === 'HOST_INVITED' || kind === 'GUEST_INVITED') return 'Podcast invitation';
+  if (kind === 'HOST_JOIN_READY' || kind === 'GUEST_JOIN_READY')
+    return 'Episode ready to join';
   if (kind === 'ASSIGNED') return 'Host assignment';
   if (kind === 'CANCELLED') return 'Episode cancelled';
   return 'POTCasts';

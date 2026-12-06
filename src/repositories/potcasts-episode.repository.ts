@@ -6,6 +6,7 @@ const episodeInclude = {
   host: { select: { id: true, name: true, email: true } },
   createdBy: { select: { id: true, name: true, email: true } },
   audits: { orderBy: { createdAt: 'asc' as const } },
+  liveSession: { select: { status: true } },
 } satisfies Prisma.PotcastsEpisodeInclude;
 
 export class PotcastsEpisodeRepository {

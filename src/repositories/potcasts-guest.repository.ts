@@ -118,7 +118,13 @@ export class PotcastsGuestRepository {
         acceptedAt: true,
         revokedAt: true,
         episode: {
-          select: { id: true, title: true, scheduledAt: true, status: true },
+          select: {
+            id: true,
+            title: true,
+            scheduledAt: true,
+            status: true,
+            liveSession: { select: { status: true } },
+          },
         },
         joinRequest: { select: { id: true, status: true, reason: true } },
       },
