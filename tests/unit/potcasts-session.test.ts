@@ -523,4 +523,91 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
     assert.equal(tokenAttempt.statusCode, 409);
     PotcastsSessionRepository.findPendingHost = async () => null;
   });
+
+  it('reuses the live room when token generation fails and when the room already exists', async () => {
+    session = {
+      id: 'sess-live',
+      episodeId: EPISODE,
+      status: PotcastsLiveSessionStatus.LIVE,
+      livekitRoomName: 'pc_existing',
+      consents: [],
+      hostEndedAt: null,
+      guestEndedAt: null,
+    };
+    PotcastsSessionRepository.findPendingHost = async () => null;
+    PotcastsSessionRepository.findApprovedHost = async () =>
+      ({ hostIdentity: { id: 'host-id', userId: HOST, displayName: 'Host' } }) as never;
+    PotcastsSessionRepository.findApprovedGuest = async () =>
+      ({
+        guestIdentityId: GUEST_ID,
+        guestIdentity: { id: GUEST_ID, kind: 'EXTERNAL', userId: null, displayName: 'Ada' },
+      }) as never;
+    PotcastsSessionRepository.findEpisode = async () =>
+      ({
+        id: EPISODE,
+        title: 'Pilot',
+        status: 'SCHEDULED',
+        hostUserId: HOST,
+        scheduledAt: new Date(Date.now() - 60_000),
+      }) as never;
+    const before = rooms.length;
+    setPotcastsRoomGateway({
+      url: 'wss://livekit.example',
+      async createRoom() {
+        throw new Error('room create should not run');
+      },
+      async deleteRoom() {
+        return undefined;
+      },
+      async issueToken() {
+        throw new Error('secret jwt leak');
+      },
+    });
+    const failed = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/sessions/${EPISODE}/token`,
+      headers: { authorization: `Bearer ${bearer(HOST, Role.CREATOR)}` },
+    });
+    assert.equal(failed.statusCode, 503);
+    assert.equal(failed.json().message, 'The studio room could not be opened. Try Rejoin.');
+    assert.equal(failed.json().errors, null);
+    assert.equal(rooms.length, before);
+    assert.equal(JSON.stringify(failed.json()).includes('jwt'), false);
+
+    session = {
+      id: 'sess-live',
+      episodeId: EPISODE,
+      status: PotcastsLiveSessionStatus.PREPARING,
+      livekitRoomName: null,
+      consents: [],
+    };
+    setPotcastsRoomGateway({
+      url: 'wss://livekit.example',
+      async createRoom(name) {
+        assert.match(name, /^pc_/);
+        throw new Error('room already exists');
+      },
+      async deleteRoom() {
+        return undefined;
+      },
+      async issueToken(input) {
+        issued.push(input);
+        return `token-for-${input.identity}`;
+      },
+    });
+    const rejoined = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/sessions/${EPISODE}/token`,
+      headers: { authorization: `Bearer ${bearer(HOST, Role.CREATOR)}` },
+    });
+    assert.equal(rejoined.statusCode, 200);
+    assert.match(rejoined.json().data.room, /^pc_/);
+    const duplicate = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/sessions/${EPISODE}/token`,
+      headers: { authorization: `Bearer ${bearer(HOST, Role.CREATOR)}` },
+    });
+    assert.equal(duplicate.statusCode, 200);
+    assert.equal(duplicate.json().data.room, rejoined.json().data.room);
+  });
 });

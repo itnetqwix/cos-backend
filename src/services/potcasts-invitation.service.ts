@@ -272,7 +272,7 @@ export class PotcastsInvitationService {
         }),
       });
     }
-    return { items };
+    return { serverNow: new Date().toISOString(), items };
   }
 
   static async invite(
@@ -435,6 +435,15 @@ export class PotcastsInvitationService {
     const join = session.hostIdentity.joinRequest;
     if (!join) throw new NotFoundError('Waiting room entry not found');
     const live = await PotcastsSessionRepository.findByEpisode(join.episodeId);
+    const now = new Date();
+    const workflowStatus = participantWorkflow({
+      invitationStatus: 'accepted',
+      joinStatus: join.status,
+      episodeStatus: join.episode?.status ?? 'SCHEDULED',
+      scheduledAt: join.episode?.scheduledAt ?? now,
+      sessionStatus: live?.status ?? null,
+      now,
+    });
     return {
       id: join.id,
       episodeId: join.episodeId,
@@ -444,6 +453,9 @@ export class PotcastsInvitationService {
       episodeTitle: join.episode?.title ?? null,
       scheduledAt: join.episode?.scheduledAt ?? null,
       sessionStatus: live?.status ?? null,
+      workflowStatus,
+      joinAllowed: joinAllowed(workflowStatus),
+      serverNow: now.toISOString(),
     };
   }
 

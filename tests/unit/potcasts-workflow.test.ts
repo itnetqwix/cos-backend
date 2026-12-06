@@ -26,6 +26,25 @@ describe('POTCasts participant workflow', () => {
     assert.equal(joinAllowed(status), false);
   });
 
+  it('opens on the five-minute boundary and stays closed one millisecond before it', () => {
+    const start = new Date('2026-12-06T18:05:00.000Z');
+    const open = new Date('2026-12-06T18:00:00.000Z');
+    const closed = new Date(open.getTime() - 1);
+    const base = {
+      invitationStatus: 'accepted',
+      joinStatus: 'APPROVED',
+      episodeStatus: 'SCHEDULED',
+      scheduledAt: start,
+      sessionStatus: null,
+    };
+    assert.equal(participantWorkflow({ ...base, now: open }), 'READY_TO_JOIN');
+    assert.equal(participantWorkflow({ ...base, now: closed }), 'APPROVED_WAITING_TO_JOIN');
+    assert.equal(
+      participantWorkflow({ ...base, now: new Date('2026-12-06T18:30:00.000Z'), sessionStatus: 'LIVE' }),
+      'LIVE',
+    );
+  });
+
   it('opens joining inside the window and keeps a live session open after the start time', () => {
     const ready = participantWorkflow({
       invitationStatus: 'accepted',
