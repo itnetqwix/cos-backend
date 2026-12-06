@@ -107,7 +107,9 @@ export class PotcastsGuestService {
 
   static async assignments(userId: string) {
     const rows = await PotcastsGuestRepository.listGuestAssignments(userId);
+    const now = new Date();
     return {
+      serverNow: now.toISOString(),
       items: rows.map((row) => {
         const workflowStatus = participantWorkflow({
           invitationStatus: guestInvitationState(row),
@@ -115,7 +117,7 @@ export class PotcastsGuestService {
           episodeStatus: row.episode.status,
           scheduledAt: row.episode.scheduledAt,
           sessionStatus: row.episode.liveSession?.status ?? null,
-          now: new Date(),
+          now,
         });
         return {
           invitationId: row.id,
@@ -255,8 +257,27 @@ export class PotcastsGuestService {
       throw new ConflictError('This guest session has expired');
     const join = session.guestIdentity.joinRequest;
     if (!join) throw new NotFoundError('Waiting room entry not found');
+    const episode = await PotcastsGuestRepository.findEpisode(join.episodeId);
     const live = await PotcastsSessionRepository.findByEpisode(join.episodeId);
-    return { ...join, sessionStatus: live?.status ?? null };
+    const now = new Date();
+    const workflowStatus = participantWorkflow({
+      invitationStatus: join.invitation
+        ? guestInvitationState(join.invitation)
+        : 'accepted',
+      joinStatus: join.status,
+      episodeStatus: episode?.status ?? 'SCHEDULED',
+      scheduledAt: episode?.scheduledAt ?? now,
+      sessionStatus: live?.status ?? null,
+      now,
+    });
+    return {
+      ...join,
+      sessionStatus: live?.status ?? null,
+      workflowStatus,
+      joinAllowed: joinAllowed(workflowStatus),
+      serverNow: now.toISOString(),
+      scheduledAt: episode?.scheduledAt ?? null,
+    };
   }
 
   static async decide(

@@ -12,6 +12,7 @@ import {
   invitationTokenHashesMatch,
 } from './zooteer-invitation-token.js';
 import {
+  AppError,
   ConflictError,
   ForbiddenError,
   NotFoundError,
@@ -42,6 +43,22 @@ export function currentConsent(): { version: string; text: string; supplied: boo
 }
 
 type Actor = { id: string; role: Role };
+
+function roomAlreadyOpen(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : '';
+  return /already exists/i.test(message);
+}
+
+async function openPotcastsRoom(room: string) {
+  try {
+    await potcastsRoomGateway().createRoom(room, POTCASTS_ROOM_PARTICIPANT_CAP);
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    if (roomAlreadyOpen(error)) return;
+    console.error('POTCasts room create failed', error);
+    throw new AppError('The studio room could not be opened. Try Rejoin.', 503);
+  }
+}
 
 function hostKey(userId: string) {
   return `host:${userId}`;
@@ -310,11 +327,18 @@ export class PotcastsSessionService {
     if (!session.livekitRoomName.startsWith('pc_')) {
       throw new ConflictError('Session room is not a POTCasts room');
     }
-    const issued = await potcastsRoomGateway().issueToken({
-      identity: who.key,
-      name: who.name,
-      room: session.livekitRoomName,
-    });
+    let issued: string;
+    try {
+      issued = await potcastsRoomGateway().issueToken({
+        identity: who.key,
+        name: who.name,
+        room: session.livekitRoomName,
+      });
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      console.error('POTCasts token issue failed', error);
+      throw new AppError('The studio room could not be opened. Try Rejoin.', 503);
+    }
     return {
       url: potcastsRoomGateway().url,
       token: issued,
@@ -379,7 +403,7 @@ export class PotcastsSessionService {
     if (!room.startsWith('pc_')) {
       throw new ConflictError('Session room is not a POTCasts room');
     }
-    await potcastsRoomGateway().createRoom(room, POTCASTS_ROOM_PARTICIPANT_CAP);
+    await openPotcastsRoom(room);
     const changed = await PotcastsSessionRepository.setStatus({
       episodeId,
       from: [PotcastsLiveSessionStatus.PREPARING, PotcastsLiveSessionStatus.READY],
@@ -390,16 +414,20 @@ export class PotcastsSessionService {
     });
     if (changed.count === 1) {
       const live = await this.get(episodeId);
-      await PotcastsRecordingService.onSessionLive({
-        sessionId: live.id,
-        episodeId,
-        roomName: room,
-      });
-      await PotcastsBroadcastService.onSessionLive({
-        sessionId: live.id,
-        episodeId,
-        roomName: room,
-      });
+      try {
+        await PotcastsRecordingService.onSessionLive({
+          sessionId: live.id,
+          episodeId,
+          roomName: room,
+        });
+        await PotcastsBroadcastService.onSessionLive({
+          sessionId: live.id,
+          episodeId,
+          roomName: room,
+        });
+      } catch (error) {
+        console.error('POTCasts recording or broadcast setup failed', error);
+      }
     }
     return this.get(episodeId);
   }

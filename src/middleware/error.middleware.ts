@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
 import { AppError, errorResponse } from '../utils/response.js';
@@ -50,6 +51,18 @@ export function globalErrorHandler(
       .send(errorResponse('Validation failed', validationErrors));
   }
 
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    request.log.error(error);
+    console.error('💥 PRISMA ERROR:', error.code, error.message);
+    const message =
+      error.code === 'P2021' || error.code === 'P2022'
+        ? 'Studio data is missing a required update.'
+        : 'The request could not be completed.';
+    return reply
+      .status(HTTP_STATUS.INTERNAL_SERVER_ERROR)
+      .send(errorResponse(message, null));
+  }
+
   // 4. Handle HTTP Status Determination
   const statusCode =
     fastifyError.statusCode &&
@@ -69,10 +82,5 @@ export function globalErrorHandler(
       ? 'Internal Server Error'
       : error.message || 'Internal Server Error';
 
-  const errors =
-    statusCode === 500 && env.NODE_ENV !== 'production'
-      ? [error.stack ?? error.message]
-      : null;
-
-  return reply.status(statusCode).send(errorResponse(message, errors));
+  return reply.status(statusCode).send(errorResponse(message, null));
 }
