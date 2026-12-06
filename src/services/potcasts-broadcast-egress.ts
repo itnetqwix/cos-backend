@@ -9,6 +9,7 @@ import {
   WebhookReceiver,
 } from 'livekit-server-sdk';
 import { env } from '../config/env.js';
+import { awsDestinationReady } from './potcasts-egress.js';
 import { liveKitNotConfigured, liveKitSettings } from './zooteer-livekit.js';
 
 export type BroadcastJobStatus =
@@ -53,12 +54,12 @@ export function potcastsBroadcastWebhookUrl(): string | null {
 }
 
 export function broadcastDestinationConfigured(): boolean {
-  return Boolean(
-    env.AWS_REGION.trim() &&
-    env.AWS_S3_BUCKET.trim() &&
-    env.AWS_ACCESS_KEY_ID.trim() &&
-    env.AWS_SECRET_ACCESS_KEY.trim(),
-  );
+  return awsDestinationReady({
+    region: env.AWS_REGION,
+    bucket: env.AWS_S3_BUCKET,
+    accessKeyId: env.AWS_ACCESS_KEY_ID,
+    secretAccessKey: env.AWS_SECRET_ACCESS_KEY,
+  });
 }
 
 export function broadcastPlaylistKey(sessionId: string, attempt: number): string {
