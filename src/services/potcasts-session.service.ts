@@ -288,7 +288,25 @@ export class PotcastsSessionService {
         PotcastsLiveSessionStatus.PREPARING,
       ]);
     }
-    return this.confirmSeat(episodeId, actor, guestSessionToken, hostSessionToken);
+    const episode = await requireScheduledEpisode(episodeId);
+    const guest = await requireApprovedGuest(episodeId);
+    const who = await this.participant(
+      episode,
+      guest,
+      actor,
+      guestSessionToken,
+      hostSessionToken,
+    );
+    if (who.kind !== PotcastsConsentParticipant.HOST) {
+      throw new ForbiddenError('Guests cannot end this session');
+    }
+    const existing = await PotcastsSessionRepository.findByEpisode(episodeId);
+    if (!existing || existing.status !== PotcastsLiveSessionStatus.LIVE) {
+      throw new ConflictError('The live session has not started');
+    }
+    return this.finish(episodeId, PotcastsLiveSessionStatus.ENDED, [
+      PotcastsLiveSessionStatus.LIVE,
+    ]);
   }
 
   static async interrupt(
@@ -430,45 +448,6 @@ export class PotcastsSessionService {
       }
     }
     return this.get(episodeId);
-  }
-
-  private static async confirmSeat(
-    episodeId: string,
-    actor: Actor | null,
-    guestSessionToken: string | null,
-    hostSessionToken: string | null,
-  ) {
-    const episode = await requireScheduledEpisode(episodeId);
-    const guest = await requireApprovedGuest(episodeId);
-    const existing = await PotcastsSessionRepository.findByEpisode(episodeId);
-    if (!existing || existing.status !== PotcastsLiveSessionStatus.LIVE) {
-      throw new ConflictError('The live session has not started');
-    }
-    const who = await this.participant(
-      episode,
-      guest,
-      actor,
-      guestSessionToken,
-      hostSessionToken,
-    );
-    const seat = who.kind === PotcastsConsentParticipant.HOST ? 'host' : 'guest';
-    await PotcastsSessionRepository.markSeatEnded(episodeId, seat);
-    const fresh = await this.get(episodeId);
-    const hostEnded = Boolean((fresh as { hostEndedAt?: Date | null }).hostEndedAt);
-    const guestEnded = Boolean((fresh as { guestEndedAt?: Date | null }).guestEndedAt);
-    if (fresh.status === PotcastsLiveSessionStatus.ENDED) return fresh;
-    if (!hostEnded || !guestEnded) return fresh;
-    try {
-      return await this.finish(episodeId, PotcastsLiveSessionStatus.ENDED, [
-        PotcastsLiveSessionStatus.LIVE,
-      ]);
-    } catch (error) {
-      if (error instanceof ConflictError) {
-        const current = await this.get(episodeId);
-        if (current.status === PotcastsLiveSessionStatus.ENDED) return current;
-      }
-      throw error;
-    }
   }
 
   private static async finish(

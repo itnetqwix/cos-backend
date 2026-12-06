@@ -441,21 +441,13 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
       headers: { authorization: `Bearer ${host}` },
     });
     assert.equal(hostEnd.statusCode, 200);
-    assert.equal(hostEnd.json().data.status, 'LIVE');
-    const hostAgain = await app.inject({
-      method: 'POST',
-      url: `/api/v1/potcasts/sessions/${EPISODE}/end`,
-      headers: { authorization: `Bearer ${host}` },
-    });
-    assert.equal(hostAgain.statusCode, 200);
-    assert.equal(hostAgain.json().data.status, 'LIVE');
+    assert.equal(hostEnd.json().data.status, 'ENDED');
     const guestEnd = await app.inject({
       method: 'POST',
       url: `/api/v1/potcasts/sessions/${EPISODE}/end`,
       headers: { 'x-potcasts-guest-session': SESSION_RAW },
     });
-    assert.equal(guestEnd.statusCode, 200);
-    assert.equal(guestEnd.json().data.status, 'ENDED');
+    assert.equal(guestEnd.statusCode, 403);
     const after = await app.inject({
       method: 'POST',
       url: `/api/v1/potcasts/sessions/${EPISODE}/token`,
