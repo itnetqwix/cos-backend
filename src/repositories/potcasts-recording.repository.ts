@@ -7,6 +7,7 @@ import { prisma } from '../config/database.js';
 
 const recordingInclude = {
   session: { select: { status: true, livekitRoomName: true } },
+  episode: { select: { title: true } },
 } satisfies Prisma.PotcastsRecordingInclude;
 
 export type RecordingRow = Prisma.PotcastsRecordingGetPayload<{
