@@ -75,7 +75,10 @@ describe('PC-M05 recording and replay', { concurrency: 1 }, () => {
     if (!recording) return null;
     return {
       ...recording,
-      session: { status: 'LIVE', livekitRoomName: 'pc_room' },
+      session: {
+        status: (recording.sessionStatus as string) ?? 'LIVE',
+        livekitRoomName: 'pc_room',
+      },
     };
   }
 
@@ -331,6 +334,13 @@ describe('PC-M05 recording and replay', { concurrency: 1 }, () => {
     assert.equal(published.json().data.publication, 'PUBLIC');
     assert.equal(JSON.stringify(published.json()).includes(OBJECT_KEY), false);
     assert.equal(Object.hasOwn(published.json().data, 'objectKey'), false);
+
+    const unfinished = await app.inject({
+      method: 'GET',
+      url: `/api/v1/potcasts/episodes/${EPISODE}/replay`,
+    });
+    assert.equal(unfinished.statusCode, 404);
+    if (recording) recording.sessionStatus = 'ENDED';
 
     const replay = await app.inject({
       method: 'GET',

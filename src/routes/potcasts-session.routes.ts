@@ -56,7 +56,7 @@ export async function registerPotcastsSessionRoutes(
   );
   fastify.post(
     '/potcasts/sessions/:episodeId/end',
-    { preHandler: signedIn, schema: ok('Session ended') },
+    { preHandler: [authenticateOptional], schema: ok('Session ended') },
     PotcastsSessionController.end,
   );
   fastify.post(

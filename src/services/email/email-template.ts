@@ -23,6 +23,25 @@ export function renderPotcastsInvitationEmail(input: {
   return { subject, html, text };
 }
 
+export function renderPotcastsJoinReadyEmail(input: {
+  name?: string;
+  title: string;
+  role: 'Host' | 'Guest';
+  dashboardUrl: string;
+}): { subject: string; html: string; text: string } {
+  const subject = `POTCasts is ready to join: ${input.title}`;
+  const greeting = input.name ? `Hello ${escapeHtml(input.name)},` : 'Hello,';
+  const text = [
+    greeting,
+    '',
+    `"${input.title}" is ready to join.`,
+    `Open your ${input.role} dashboard:`,
+    input.dashboardUrl,
+  ].join('\n');
+  const html = `<p>${greeting}</p><p>"${escapeHtml(input.title)}" is ready to join.</p><p><a href="${escapeHtml(input.dashboardUrl)}">Open your ${input.role} dashboard</a></p>`;
+  return { subject, html, text };
+}
+
 export interface ResetEmailTemplateProps {
   name?: string;
   resetUrl: string;

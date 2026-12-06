@@ -388,7 +388,8 @@ export class PotcastsRecordingService {
       row.interrupted ||
       row.processingStatus !== PotcastsRecordingProcessingStatus.COMPLETE ||
       row.publication !== PotcastsReplayPublication.PUBLIC ||
-      !row.objectKey
+      !row.objectKey ||
+      row.session.status !== 'ENDED'
     ) {
       throw new NotFoundError('Replay is not available');
     }

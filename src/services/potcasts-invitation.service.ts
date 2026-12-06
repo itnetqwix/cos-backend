@@ -2,6 +2,7 @@ import { AccountStatus, TesterStatus } from '@prisma/client';
 import { env } from '../config/env.js';
 import { HTTP_STATUS } from '../config/constants.js';
 import { PotcastsGuestRepository } from '../repositories/potcasts-guest.repository.js';
+import { PotcastsSessionRepository } from '../repositories/potcasts-session.repository.js';
 import {
   InviteeRecord,
   PotcastsInvitationRepository,
@@ -22,6 +23,7 @@ import {
   ValidationError,
 } from '../utils/response.js';
 import { logger } from '../utils/logger.js';
+import { joinAllowed, participantWorkflow } from './potcasts-workflow.js';
 
 export type InvitationSeat = 'HOST' | 'GUEST';
 
@@ -78,6 +80,21 @@ function assertEligible(user: InviteeRecord): void {
 }
 
 type InvitationLifecycle = 'open' | 'accepted' | 'revoked' | 'expired';
+
+function seatWorkflow(input: {
+  invitationStatus: string;
+  joinStatus: string | null;
+  episodeStatus: string;
+  scheduledAt: Date;
+  sessionStatus: string | null;
+}) {
+  const workflowStatus = participantWorkflow({ ...input, now: new Date() });
+  return {
+    sessionStatus: input.sessionStatus,
+    workflowStatus,
+    joinAllowed: joinAllowed(workflowStatus),
+  };
+}
 
 function invitationState(row: {
   revokedAt: Date | null;
@@ -211,6 +228,9 @@ export class PotcastsInvitationService {
       reason: string | null;
       displayName: string | null;
       source: 'invitation' | 'legacy';
+      sessionStatus: string | null;
+      workflowStatus: string;
+      joinAllowed: boolean;
     }> = invitations.map((row) => ({
       invitationId: row.id,
       episodeId: row.episodeId,
@@ -222,6 +242,13 @@ export class PotcastsInvitationService {
       reason: row.joinRequest?.reason ?? null,
       displayName: row.displayName,
       source: 'invitation' as const,
+      ...seatWorkflow({
+        invitationStatus: invitationState(row),
+        joinStatus: row.joinRequest?.status ?? null,
+        episodeStatus: row.episode.status,
+        scheduledAt: row.episode.scheduledAt,
+        sessionStatus: row.episode.liveSession?.status ?? null,
+      }),
     }));
     for (const episode of legacy) {
       if (covered.has(episode.id)) continue;
@@ -236,6 +263,13 @@ export class PotcastsInvitationService {
         reason: null,
         displayName: null,
         source: 'legacy' as const,
+        ...seatWorkflow({
+          invitationStatus: 'assigned',
+          joinStatus: 'APPROVED',
+          episodeStatus: episode.status,
+          scheduledAt: episode.scheduledAt,
+          sessionStatus: episode.liveSession?.status ?? null,
+        }),
       });
     }
     return { items };
@@ -400,6 +434,7 @@ export class PotcastsInvitationService {
     }
     const join = session.hostIdentity.joinRequest;
     if (!join) throw new NotFoundError('Waiting room entry not found');
+    const live = await PotcastsSessionRepository.findByEpisode(join.episodeId);
     return {
       id: join.id,
       episodeId: join.episodeId,
@@ -408,6 +443,7 @@ export class PotcastsInvitationService {
       displayName: session.hostIdentity.displayName,
       episodeTitle: join.episode?.title ?? null,
       scheduledAt: join.episode?.scheduledAt ?? null,
+      sessionStatus: live?.status ?? null,
     };
   }
 

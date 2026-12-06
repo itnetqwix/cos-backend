@@ -219,7 +219,13 @@ export class PotcastsInvitationRepository {
         acceptedAt: true,
         revokedAt: true,
         episode: {
-          select: { id: true, title: true, scheduledAt: true, status: true },
+          select: {
+            id: true,
+            title: true,
+            scheduledAt: true,
+            status: true,
+            liveSession: { select: { status: true } },
+          },
         },
         joinRequest: { select: { id: true, status: true, reason: true } },
       },
@@ -230,7 +236,13 @@ export class PotcastsInvitationRepository {
     return prisma.potcastsEpisode.findMany({
       where: { hostUserId: userId },
       orderBy: { scheduledAt: 'desc' },
-      select: { id: true, title: true, scheduledAt: true, status: true },
+      select: {
+        id: true,
+        title: true,
+        scheduledAt: true,
+        status: true,
+        liveSession: { select: { status: true } },
+      },
     });
   }
 
@@ -478,7 +490,14 @@ export class PotcastsInvitationRepository {
 
 export function keepExistingInviteNotice<T>(existing: T | null, kind: string): T | null {
   if (!existing) return null;
-  if (kind === 'HOST_INVITED' || kind === 'GUEST_INVITED') return existing;
+  if (
+    kind === 'HOST_INVITED' ||
+    kind === 'GUEST_INVITED' ||
+    kind === 'HOST_JOIN_READY' ||
+    kind === 'GUEST_JOIN_READY'
+  ) {
+    return existing;
+  }
   return null;
 }
 

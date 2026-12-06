@@ -277,7 +277,13 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
       },
     });
     PotcastsSessionRepository.findEpisode = async () =>
-      ({ id: EPISODE, title: 'Pilot', status: episodeStatus, hostUserId: HOST }) as never;
+      ({
+        id: EPISODE,
+        title: 'Pilot',
+        status: episodeStatus,
+        hostUserId: HOST,
+        scheduledAt: new Date(Date.now() + 60 * 60 * 1000),
+      }) as never;
     PotcastsSessionRepository.findApprovedHost = async () => null;
     PotcastsSessionRepository.findPendingHost = async () => null;
     PotcastsSessionRepository.findApprovedGuest = async () =>
@@ -301,6 +307,13 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
         consents.push({ participantKey: input.participantKey, consentVersion: input.consentVersion });
       }
       return input as never;
+    };
+    PotcastsSessionRepository.markSeatEnded = async (_episodeId, seat) => {
+      if (!session) return { count: 0 } as never;
+      const field = seat === 'host' ? 'hostEndedAt' : 'guestEndedAt';
+      if (session[field]) return { count: 0 } as never;
+      session[field] = new Date();
+      return { count: 1 } as never;
     };
     PotcastsSessionRepository.setStatus = async (input) => {
       if (!session || !(input.from as string[]).includes(session.status as string)) return { count: 0 } as never;
@@ -331,7 +344,7 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
     return app.jwt.sign({ id, email: `${id.slice(0, 8)}@example.com`, role });
   }
 
-  it('requires current consent from the host and the approved guest before a room token', async () => {
+  it('joins an approved host and guest in the window without a consent record', async () => {
     const host = bearer(HOST, Role.CREATOR);
     const stranger = await app.inject({
       method: 'POST',
@@ -348,12 +361,30 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
     assert.equal(prepared.statusCode, 201);
     assert.equal(prepared.json().data.status, 'PREPARING');
 
+    const blocked = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/sessions/${EPISODE}/token`,
+      headers: { authorization: `Bearer ${host}` },
+    });
+    assert.equal(blocked.statusCode, 409);
+
+    PotcastsSessionRepository.findEpisode = async () =>
+      ({
+        id: EPISODE,
+        title: 'Pilot',
+        status: episodeStatus,
+        hostUserId: HOST,
+        scheduledAt: new Date(),
+      }) as never;
+
     const early = await app.inject({
       method: 'POST',
       url: `/api/v1/potcasts/sessions/${EPISODE}/token`,
       headers: { authorization: `Bearer ${host}` },
     });
-    assert.equal(early.statusCode, 409);
+    assert.equal(early.statusCode, 200);
+    assert.match(early.json().data.room, /^pc_/);
+    assert.equal(rooms.length, 1);
 
     const wrongVersion = await app.inject({
       method: 'POST',
@@ -370,13 +401,6 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
       payload: { version: 'pending-1' },
     });
     assert.equal(hostConsent.statusCode, 200);
-    const tooSoon = await app.inject({
-      method: 'POST',
-      url: `/api/v1/potcasts/sessions/${EPISODE}/start`,
-      headers: { authorization: `Bearer ${host}` },
-    });
-    assert.equal(tooSoon.statusCode, 409);
-
     const guestConsent = await app.inject({
       method: 'POST',
       url: `/api/v1/potcasts/sessions/${EPISODE}/consent`,
@@ -384,20 +408,6 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
       payload: { version: 'pending-1' },
     });
     assert.equal(guestConsent.statusCode, 200);
-    assert.equal(guestConsent.json().data.status, 'READY');
-
-    const started = await app.inject({
-      method: 'POST',
-      url: `/api/v1/potcasts/sessions/${EPISODE}/start`,
-      headers: { authorization: `Bearer ${host}` },
-    });
-    assert.equal(started.statusCode, 200);
-    assert.equal(started.json().data.status, 'LIVE');
-    assert.match(started.json().data.livekitRoomName, /^pc_/);
-    assert.equal(episodeStatus, 'SCHEDULED');
-    assert.notEqual(started.json().data.recording.processingStatus, 'LIVE');
-    assert.equal(started.json().data.recording.publication, 'UNPUBLISHED');
-    assert.equal(rooms.length, 1);
 
     const hostToken = await app.inject({
       method: 'POST',
@@ -407,6 +417,7 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
     assert.equal(hostToken.statusCode, 200);
     assert.equal(hostToken.json().data.room, rooms[0]);
     assert.equal(issued[0].identity, `host:${HOST}`);
+    assert.equal(rooms.length, 1);
 
     const guestToken = await app.inject({
       method: 'POST',
@@ -414,8 +425,8 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
       headers: { 'x-potcasts-guest-session': SESSION_RAW },
     });
     assert.equal(guestToken.statusCode, 200);
-    assert.equal(issued[1].identity, `guest:${GUEST_ID}`);
-    assert.equal(issued[1].room, rooms[0]);
+    assert.equal(issued[2].identity, `guest:${GUEST_ID}`);
+    assert.equal(issued[2].room, rooms[0]);
 
     const outsider = await app.inject({
       method: 'POST',
@@ -424,13 +435,27 @@ describe('PC-M04 session and consent', { concurrency: 1 }, () => {
     });
     assert.equal(outsider.statusCode, 403);
 
-    const ended = await app.inject({
+    const hostEnd = await app.inject({
       method: 'POST',
       url: `/api/v1/potcasts/sessions/${EPISODE}/end`,
       headers: { authorization: `Bearer ${host}` },
     });
-    assert.equal(ended.statusCode, 200);
-    assert.equal(ended.json().data.status, 'ENDED');
+    assert.equal(hostEnd.statusCode, 200);
+    assert.equal(hostEnd.json().data.status, 'LIVE');
+    const hostAgain = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/sessions/${EPISODE}/end`,
+      headers: { authorization: `Bearer ${host}` },
+    });
+    assert.equal(hostAgain.statusCode, 200);
+    assert.equal(hostAgain.json().data.status, 'LIVE');
+    const guestEnd = await app.inject({
+      method: 'POST',
+      url: `/api/v1/potcasts/sessions/${EPISODE}/end`,
+      headers: { 'x-potcasts-guest-session': SESSION_RAW },
+    });
+    assert.equal(guestEnd.statusCode, 200);
+    assert.equal(guestEnd.json().data.status, 'ENDED');
     const after = await app.inject({
       method: 'POST',
       url: `/api/v1/potcasts/sessions/${EPISODE}/token`,
