@@ -52,6 +52,43 @@ export interface RecordingView {
 
 const ACTIVE: EgressJobSnapshot['status'][] = ['STARTING', 'ACTIVE', 'ENDING'];
 
+export type ReplayViewerStatus =
+  'READY' | 'PROCESSING' | 'FAILED' | 'UNPUBLISHED' | 'UNAVAILABLE';
+
+const PROCESSING_STATUSES = new Set(['PENDING', 'STARTING', 'RECORDING', 'STOPPING']);
+
+/** READY is the only playable viewer state. It is COMPLETE, published, and ended. */
+export function replayAvailability(
+  row: {
+    interrupted: boolean;
+    processingStatus: string;
+    publication: string;
+    objectKey: string | null;
+    sessionStatus: string | null;
+  } | null,
+): { status: ReplayViewerStatus; message: string } {
+  if (!row || row.interrupted) {
+    return { status: 'UNAVAILABLE', message: 'Replay is not available' };
+  }
+  if (row.processingStatus === 'FAILED' || row.processingStatus === 'ABORTED') {
+    return { status: 'FAILED', message: 'This recording could not be completed.' };
+  }
+  if (PROCESSING_STATUSES.has(row.processingStatus)) {
+    return { status: 'PROCESSING', message: 'Recording is being processed' };
+  }
+  if (
+    row.processingStatus !== 'COMPLETE' ||
+    !row.objectKey ||
+    row.sessionStatus !== 'ENDED'
+  ) {
+    return { status: 'UNAVAILABLE', message: 'Replay is not available' };
+  }
+  if (row.publication !== 'PUBLIC') {
+    return { status: 'UNPUBLISHED', message: 'This replay has not been published.' };
+  }
+  return { status: 'READY', message: 'Replay ready' };
+}
+
 export function recordingFileMatches(
   objectKey: string,
   fileName: string,
@@ -381,19 +418,30 @@ export class PotcastsRecordingService {
   static async publicReplay(episodeId: string): Promise<{
     url: string;
     expiresInSeconds: number;
+    viewerStatus: 'READY';
+    title: string | null;
   }> {
     const row = await PotcastsRecordingRepository.findByEpisode(episodeId);
-    if (
-      !row ||
-      row.interrupted ||
-      row.processingStatus !== PotcastsRecordingProcessingStatus.COMPLETE ||
-      row.publication !== PotcastsReplayPublication.PUBLIC ||
-      !row.objectKey ||
-      row.session.status !== 'ENDED'
-    ) {
-      throw new NotFoundError('Replay is not available');
+    const availability = replayAvailability(
+      row
+        ? {
+            interrupted: row.interrupted,
+            processingStatus: row.processingStatus,
+            publication: row.publication,
+            objectKey: row.objectKey,
+            sessionStatus: row.session.status,
+          }
+        : null,
+    );
+    const title = row && 'episode' in row ? (row.episode?.title ?? null) : null;
+    if (availability.status !== 'READY' || !row?.objectKey) {
+      throw new NotFoundError(availability.message, {
+        viewerStatus: availability.status,
+        title,
+      });
     }
-    return recordingDeliverySigner().sign(row.objectKey);
+    const signed = await recordingDeliverySigner().sign(row.objectKey);
+    return { ...signed, viewerStatus: 'READY' as const, title };
   }
 
   static async receiveWebhook(body: string, authorization: string | undefined) {

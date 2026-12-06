@@ -18,6 +18,7 @@ import {
   decideProcessingUpdate,
   PotcastsRecordingService,
   recordingFileMatches,
+  replayAvailability,
 } from '../../src/services/potcasts-recording.service.js';
 import { participantVideoGrant } from '../../src/services/zooteer-livekit.js';
 
@@ -58,6 +59,50 @@ describe('PC-M05 recording decisions', () => {
       },
     );
     assert.equal(next?.processingStatus, 'FAILED');
+  });
+
+  it('marks a verified file complete and keeps a failed egress failed', () => {
+    const complete = decideProcessingUpdate(
+      { processingStatus: PotcastsRecordingProcessingStatus.RECORDING, objectKey: OBJECT_KEY },
+      {
+        egressId: 'eg',
+        roomName: 'pc_room',
+        status: 'COMPLETE',
+        error: '',
+        fileName: OBJECT_KEY,
+        fileLocation: `s3://bucket/${OBJECT_KEY}`,
+      },
+    );
+    assert.equal(complete?.processingStatus, 'COMPLETE');
+    const failed = decideProcessingUpdate(
+      { processingStatus: PotcastsRecordingProcessingStatus.STARTING, objectKey: OBJECT_KEY },
+      {
+        egressId: 'eg',
+        roomName: 'pc_room',
+        status: 'FAILED',
+        error: 'egress failed',
+        fileName: '',
+        fileLocation: '',
+      },
+    );
+    assert.equal(failed?.processingStatus, 'FAILED');
+    assert.equal(failed?.failureReason, 'egress failed');
+  });
+
+  it('issues a playable replay only after a published completed recording', () => {
+    const base = {
+      interrupted: false,
+      processingStatus: 'COMPLETE',
+      publication: 'PUBLIC',
+      objectKey: OBJECT_KEY,
+      sessionStatus: 'ENDED',
+    };
+    assert.equal(replayAvailability(base).status, 'READY');
+    assert.equal(replayAvailability({ ...base, publication: 'UNPUBLISHED' }).status, 'UNPUBLISHED');
+    assert.equal(replayAvailability({ ...base, processingStatus: 'RECORDING' }).status, 'PROCESSING');
+    assert.equal(replayAvailability({ ...base, processingStatus: 'FAILED' }).status, 'FAILED');
+    assert.equal(replayAvailability({ ...base, objectKey: null }).status, 'UNAVAILABLE');
+    assert.equal(replayAvailability(null).status, 'UNAVAILABLE');
   });
 });
 
