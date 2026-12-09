@@ -107,7 +107,10 @@ describe('Comedy public read API', () => {
     assert.equal(latest.totalCount, 45);
     assert.equal(latest.items.length, 1);
     assert.equal(latest.items[0].likedByMe, false);
-    assert.equal(latest.items[0].thumbnailUrl, null);
+    assert.equal(
+      latest.items[0].thumbnailUrl,
+      'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+    );
     const latestArgs = calls[0] as {
       where: { status: string; deletedAt: null; category: { slug: string; isActive: boolean }; title: { contains: string } };
       orderBy: unknown;
