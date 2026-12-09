@@ -36,6 +36,8 @@ function row(overrides: Record<string, unknown> = {}) {
     description: 'A sketch',
     status: ComedyContentStatus.PENDING_REVIEW,
     platform: 'YOUTUBE',
+    externalId: 'dQw4w9WgXcQ',
+    normalizedUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
     thumbnailObjectKey: `comedy/${CREATOR}/11111111-1111-4111-8111-111111111111.jpg`,
     rejectionReason: null,
     publishedAt: null as Date | null,
@@ -101,7 +103,7 @@ function install(initial = row(), options?: { failEvent?: boolean }) {
     assert.equal(args.where.deletedAt, null);
     return !current.deletedAt && current.status === args.where.status ? 1 : 0;
   }) as typeof prisma.comedyContent.count;
-  prisma.comedyContent.findUnique = (async () => ({ id: current.id })) as typeof prisma.comedyContent.findUnique;
+  prisma.comedyContent.findUnique = (async () => structuredClone(current)) as typeof prisma.comedyContent.findUnique;
   prisma.comedyModerationEvent.findMany = (async () =>
     events.map((event, index) => ({
       id: `event-${index}`,
@@ -129,7 +131,12 @@ describe('Comedy admin moderation', () => {
     assert.equal(page.totalCount, 1);
     assert.equal(page.items[0].hasThumbnail, true);
     assert.equal(page.items[0].submitter.name, 'Ada');
+    assert.equal(page.items[0].embedUrl, 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ');
+    assert.equal(page.items[0].normalizedUrl, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
     assert.equal(JSON.stringify(page.items[0]).includes('thumbnailObjectKey'), false);
+    const review = await ComedyModerationService.review(CONTENT);
+    assert.equal(review.embedUrl, page.items[0].embedUrl);
+    assert.equal(JSON.stringify(review).includes('thumbnailObjectKey'), false);
     const empty = await ComedyModerationService.queue({ page: 2, limit: 20 });
     assert.deepEqual(empty.items, []);
   });

@@ -27,6 +27,11 @@ export class ComedyModerationController {
     );
   }
 
+  static async review(request: FastifyRequest, reply: FastifyReply) {
+    const item = await ComedyModerationService.review(idOf(request));
+    return sendSuccess(reply, item, 'Comedy highlight retrieved successfully');
+  }
+
   static async history(request: FastifyRequest, reply: FastifyReply) {
     const query = comedyModerationPageQuerySchema.parse(request.query ?? {});
     const result = await ComedyModerationService.history(idOf(request), query);

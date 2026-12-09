@@ -6,6 +6,10 @@ export class ComedyModerationService {
     return ComedyModerationRepository.queue((query.page - 1) * query.limit, query.limit);
   }
 
+  static review(id: string) {
+    return ComedyModerationRepository.review(id);
+  }
+
   static history(id: string, query: ComedyModerationPageQuery) {
     return ComedyModerationRepository.history(id, (query.page - 1) * query.limit, query.limit);
   }
