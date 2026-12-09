@@ -258,6 +258,10 @@ import {
   zooteerReportRateLimit,
   zooteerRelayRateLimit,
 } from '../plugins/rate-limit.js';
+import { registerComedyPublicRoutes } from './comedy-public.routes.js';
+import { registerComedyCategoryAdminRoutes } from './comedy-category-admin.routes.js';
+import { registerComedyModerationRoutes } from './comedy-moderation.routes.js';
+import { registerComedySubmissionRoutes } from './comedy-submission.routes.js';
 import { registerDatingRoutes } from './dating.routes.js';
 import { registerPotcastsAuditionRoutes } from './potcasts-audition.routes.js';
 import { registerPotcastsEpisodeRoutes } from './potcasts-episode.routes.js';
@@ -1583,6 +1587,10 @@ export const routes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
     ZooteerReportController.resolve,
   );
 
+  await registerComedyPublicRoutes(fastify);
+  await registerComedySubmissionRoutes(fastify);
+  await registerComedyModerationRoutes(fastify);
+  await registerComedyCategoryAdminRoutes(fastify);
   await registerDatingRoutes(fastify);
   await registerPotcastsAuditionRoutes(fastify);
   await registerPotcastsEpisodeRoutes(fastify);

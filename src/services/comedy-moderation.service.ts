@@ -1,0 +1,36 @@
+import { ComedyModerationRepository } from '../repositories/comedy-moderation.repository.js';
+import { ComedyModerationPageQuery } from '../schemas/comedy-moderation.schema.js';
+
+export class ComedyModerationService {
+  static queue(query: ComedyModerationPageQuery) {
+    return ComedyModerationRepository.queue((query.page - 1) * query.limit, query.limit);
+  }
+
+  static history(id: string, query: ComedyModerationPageQuery) {
+    return ComedyModerationRepository.history(id, (query.page - 1) * query.limit, query.limit);
+  }
+
+  static approve(id: string, actorId: string, note?: string) {
+    return ComedyModerationRepository.approve(id, actorId, note);
+  }
+
+  static reject(id: string, actorId: string, reason: string) {
+    return ComedyModerationRepository.reject(id, actorId, reason);
+  }
+
+  static publish(id: string, actorId: string) {
+    return ComedyModerationRepository.publish(id, actorId);
+  }
+
+  static unpublish(id: string, actorId: string) {
+    return ComedyModerationRepository.unpublish(id, actorId);
+  }
+
+  static feature(id: string, actorId: string) {
+    return ComedyModerationRepository.feature(id, actorId);
+  }
+
+  static unfeature(id: string, actorId: string) {
+    return ComedyModerationRepository.unfeature(id, actorId);
+  }
+}

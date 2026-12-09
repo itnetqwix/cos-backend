@@ -124,6 +124,11 @@ model User {
   potcastsHostInvitationsReceived PotcastsHostInvitation[]      @relation("PotcastsHostInvitationInvitee")
   potcastsHostJoinDecisions       PotcastsHostJoinRequest[]     @relation("PotcastsHostJoinApprover")
   potcastsRecordingsPublished     PotcastsRecording[]           @relation("PotcastsRecordingPublisher")
+  comedyContentSubmitted          ComedyContent[]               @relation("ComedyContentSubmitter")
+  comedyContentReviewed           ComedyContent[]               @relation("ComedyContentReviewer")
+  comedyContentRemoved            ComedyContent[]               @relation("ComedyContentRemover")
+  comedyLikes                     ComedyLike[]
+  comedyModerationEvents          ComedyModerationEvent[]       @relation("ComedyModerationActor")
 
   // Private storage key for the creator profile image.
   // The API returns a short-lived presigned avatarUrl. That URL is not stored.
@@ -1905,14 +1910,14 @@ model PotcastsConsent {
 
 // One claim per recipient, seat, channel, and kind. A repeat scheduler run does not send again.
 model PotcastsDeliveryClaim {
-  id            String          @id @default(uuid())
-  episodeId     String
-  episode       PotcastsEpisode @relation(fields: [episodeId], references: [id], onDelete: Cascade)
-  seat          PotcastsSeat
-  channel       String
-  recipientKey  String
-  kind          String
-  createdAt     DateTime        @default(now())
+  id           String          @id @default(uuid())
+  episodeId    String
+  episode      PotcastsEpisode @relation(fields: [episodeId], references: [id], onDelete: Cascade)
+  seat         PotcastsSeat
+  channel      String
+  recipientKey String
+  kind         String
+  createdAt    DateTime        @default(now())
 
   @@unique([episodeId, seat, channel, recipientKey, kind])
   @@index([episodeId])
@@ -2017,4 +2022,119 @@ model PotcastsBroadcastEvent {
 
   @@index([broadcastId, createdAt])
   @@map("potcasts_broadcast_events")
+}
+
+// CH-1. Comedy Highlights catalog. Separate from contest Category, Submission,
+// Rating, and AuditLog. Public visibility is status PUBLISHED and deletedAt null;
+// that filter is applied by later APIs, not by a database view.
+// The partial unique index comedy_contents_normalizedUrl_active_key
+// (normalizedUrl WHERE deletedAt IS NULL) lives only in
+// 20261209050600_comedy_highlights_foundation. Prisma cannot represent the
+// WHERE clause. A later migration must not drop that index or
+// comedy_contents_like_count_nonnegative.
+enum ComedySourcePlatform {
+  YOUTUBE
+  INSTAGRAM
+  TIKTOK
+}
+
+enum ComedyContentStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  PUBLISHED
+  UNPUBLISHED
+}
+
+model ComedyCategory {
+  id          String          @id @default(uuid())
+  name        String
+  slug        String          @unique
+  description String?         @db.Text
+  sortOrder   Int             @default(0)
+  isActive    Boolean         @default(true)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  content     ComedyContent[]
+
+  @@index([isActive, sortOrder])
+  @@map("comedy_categories")
+}
+
+model ComedyContent {
+  id                 String                  @id @default(uuid())
+  title              String
+  description        String                  @db.Text
+  categoryId         String
+  category           ComedyCategory          @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  submitterId        String
+  submitter          User                    @relation("ComedyContentSubmitter", fields: [submitterId], references: [id], onDelete: Restrict)
+  submittedByRole    Role
+  sourceUrl          String
+  normalizedUrl      String
+  platform           ComedySourcePlatform
+  externalId         String
+  embedPath          String?
+  sourceCreatorName  String?
+  sourceCreatorUrl   String?
+  // Private storage key. The API returns a short-lived thumbnail URL. That URL is not stored.
+  thumbnailObjectKey String?
+  status             ComedyContentStatus     @default(PENDING_REVIEW)
+  rejectionReason    String?                 @db.Text
+  reviewedById       String?
+  reviewedBy         User?                   @relation("ComedyContentReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt         DateTime?
+  publishedAt        DateTime?
+  unpublishedAt      DateTime?
+  isFeatured         Boolean                 @default(false)
+  featuredAt         DateTime?
+  likeCount          Int                     @default(0)
+  deletedAt          DateTime?
+  deletedById        String?
+  deletedBy          User?                   @relation("ComedyContentRemover", fields: [deletedById], references: [id], onDelete: SetNull)
+  removalReason      String?                 @db.Text
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+  likes              ComedyLike[]
+  moderationEvents   ComedyModerationEvent[]
+
+  @@index([status, publishedAt])
+  @@index([submitterId, createdAt])
+  @@index([categoryId, status])
+  @@index([isFeatured, featuredAt])
+  @@index([likeCount])
+  @@index([platform, externalId])
+  @@index([normalizedUrl])
+  @@map("comedy_contents")
+}
+
+model ComedyLike {
+  id        String        @id @default(uuid())
+  contentId String
+  content   ComedyContent @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime      @default(now())
+
+  @@unique([contentId, userId])
+  @@index([contentId, createdAt])
+  @@index([userId, createdAt])
+  @@map("comedy_likes")
+}
+
+model ComedyModerationEvent {
+  id             String               @id @default(uuid())
+  contentId      String
+  content        ComedyContent        @relation(fields: [contentId], references: [id], onDelete: Restrict)
+  actorId        String
+  actor          User                 @relation("ComedyModerationActor", fields: [actorId], references: [id], onDelete: Restrict)
+  action         String
+  previousStatus ComedyContentStatus?
+  newStatus      ComedyContentStatus?
+  reason         String?              @db.Text
+  createdAt      DateTime             @default(now())
+
+  @@index([contentId, createdAt])
+  @@index([actorId, createdAt])
+  @@map("comedy_moderation_events")
 }

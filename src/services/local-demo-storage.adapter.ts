@@ -16,7 +16,9 @@ import {
   parseChatAttachmentKey,
   parseReviewObjectKey,
   parseReviewThumbnailObjectKey,
+  parseComedyThumbnailObjectKey,
   parseSubmissionObjectKey,
+  isAllowedComedyThumbnailContentType,
   THUMBNAIL_CONTENT_TYPE,
   PresignedUploadRequest,
   PresignedUploadResult,
@@ -148,7 +150,8 @@ export class LocalDemoStorageAdapter implements StorageService {
     const isChat = Boolean(parseChatAttachmentKey(request.objectKey));
     const isReview = Boolean(parseReviewObjectKey(request.objectKey));
     const isReviewThumb = Boolean(parseReviewThumbnailObjectKey(request.objectKey));
-    if (!isAvatar && !isSubmission && !isChat && !isReview && !isReviewThumb) {
+    const isComedyThumb = Boolean(parseComedyThumbnailObjectKey(request.objectKey));
+    if (!isAvatar && !isSubmission && !isChat && !isReview && !isReviewThumb && !isComedyThumb) {
       throw new ValidationError('objectKey is not a backend-issued submission key');
     }
     if ((isSubmission || isReview) && !isAllowedVideoContentType(request.contentType)) {
@@ -159,6 +162,9 @@ export class LocalDemoStorageAdapter implements StorageService {
     }
     if (isAvatar && !isAllowedAvatarContentType(request.contentType)) {
       throw new ValidationError('Profile image must be a JPEG, PNG, WebP, or GIF');
+    }
+    if (isComedyThumb && !isAllowedComedyThumbnailContentType(request.contentType)) {
+      throw new ValidationError('Thumbnail must be a JPEG, PNG, or WebP');
     }
     if (isChat && !isAllowedChatContentType(request.contentType)) {
       throw new ValidationError(
@@ -223,7 +229,8 @@ export class LocalDemoStorageAdapter implements StorageService {
       parseAvatarObjectKey(objectKey) ??
       parseChatAttachmentKey(objectKey) ??
       parseReviewObjectKey(objectKey) ??
-      parseReviewThumbnailObjectKey(objectKey);
+      parseReviewThumbnailObjectKey(objectKey) ??
+      parseComedyThumbnailObjectKey(objectKey);
     if (!parsed) {
       throw new DemoMediaError('Upload key is not a submission object', 400);
     }

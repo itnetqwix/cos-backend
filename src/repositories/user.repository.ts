@@ -1,5 +1,6 @@
 import { AccountStatus, Prisma, Role } from '@prisma/client';
 import { prisma } from '../config/database.js';
+import { releaseComedyLikesForDeletedUser } from './comedy-like.repository.js';
 
 const publicUserSelect = {
   id: true,
@@ -24,7 +25,13 @@ export class UserRepository {
   }
 
   static async deleteById(userId: string) {
-    return prisma.user.delete({ where: { id: userId } });
+    return prisma.$transaction(async (tx) => {
+      // Key-share lock so a concurrent comedy like cannot land and then
+      // disappear in the user-row cascade without a count adjustment.
+      await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${userId} FOR UPDATE`;
+      await releaseComedyLikesForDeletedUser(tx, userId);
+      return tx.user.delete({ where: { id: userId } });
+    });
   }
 
   static async findByEmail(email: string) {
