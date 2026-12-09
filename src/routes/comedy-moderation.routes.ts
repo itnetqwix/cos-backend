@@ -6,17 +6,31 @@ import {
   approveComedyHighlightSwaggerSchema,
   featureComedyHighlightSwaggerSchema,
   getComedyHighlightReviewSwaggerSchema,
+  listComedyCatalogSwaggerSchema,
   listComedyModerationHistorySwaggerSchema,
   listComedyModerationQueueSwaggerSchema,
   publishComedyHighlightSwaggerSchema,
   rejectComedyHighlightSwaggerSchema,
+  removeComedyHighlightSwaggerSchema,
   unfeatureComedyHighlightSwaggerSchema,
   unpublishComedyHighlightSwaggerSchema,
 } from '../schemas/comedy-moderation.schema.js';
 
-export async function registerComedyModerationRoutes(fastify: FastifyInstance): Promise<void> {
+export async function registerComedyModerationRoutes(
+  fastify: FastifyInstance,
+): Promise<void> {
   const admin = { onRequest: [fastify.authenticate, authorizeRoles(Role.ADMIN)] };
 
+  fastify.get(
+    '/admin/comedy/highlights',
+    { ...admin, schema: listComedyCatalogSwaggerSchema },
+    ComedyModerationController.catalog,
+  );
+  fastify.post(
+    '/admin/comedy/highlights/:id/remove',
+    { ...admin, schema: removeComedyHighlightSwaggerSchema },
+    ComedyModerationController.remove,
+  );
   fastify.get(
     '/admin/comedy/highlights/queue',
     { ...admin, schema: listComedyModerationQueueSwaggerSchema },

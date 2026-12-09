@@ -1,11 +1,12 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ComedyContentStatus, Role } from '@prisma/client';
+import { publicComedyWhere } from '../../src/repositories/comedy-public.repository.js';
 import { buildApp } from '../../src/app.js';
 import { prisma } from '../../src/config/database.js';
 import { rejectComedyHighlightSchema } from '../../src/schemas/comedy-moderation.schema.js';
 import { ComedyModerationService } from '../../src/services/comedy-moderation.service.js';
-import { ConflictError, ValidationError } from '../../src/utils/response.js';
+import { ConflictError, NotFoundError, ValidationError } from '../../src/utils/response.js';
 
 const ADMIN = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const CREATOR = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -70,7 +71,10 @@ function install(initial = row(), options?: { failEvent?: boolean }) {
     const tx = {
       $queryRaw: async () => [{ id: CONTENT }],
       comedyContent: {
-        findUnique: async () => structuredClone(draft),
+        findUnique: async (args?: { where?: { id?: string } }) => {
+          if (args?.where?.id && args.where.id !== CONTENT) return null;
+          return structuredClone(draft);
+        },
         update: async (args: { data: Record<string, unknown> }) => {
           Object.assign(draft, args.data);
           return structuredClone(draft);
@@ -94,16 +98,35 @@ function install(initial = row(), options?: { failEvent?: boolean }) {
     }
   }) as typeof prisma.$transaction;
 
-  prisma.comedyContent.findMany = (async (args: { skip: number; take: number; where: { status?: string } }) => {
-    const visible =
-      !current.deletedAt && (!args.where.status || current.status === args.where.status) ? [current] : [];
-    return visible.slice(args.skip, args.skip + args.take);
+  function matches(where: {
+    status?: string;
+    deletedAt?: null;
+    category?: { slug?: string };
+    title?: { contains?: string };
+  }) {
+    if (where.deletedAt === null && current.deletedAt) return false;
+    if (current.deletedAt) return false;
+    if (where.status && current.status !== where.status) return false;
+    if (where.category?.slug && current.category.slug !== where.category.slug) return false;
+    if (where.title?.contains && !current.title.toLowerCase().includes(where.title.contains.toLowerCase())) {
+      return false;
+    }
+    return true;
+  }
+  prisma.comedyContent.findMany = (async (args: { skip?: number; take?: number; where: Parameters<typeof matches>[0] }) => {
+    const visible = matches(args.where) ? [current] : [];
+    const skip = args.skip ?? 0;
+    const take = args.take ?? visible.length;
+    return visible.slice(skip, skip + take);
   }) as typeof prisma.comedyContent.findMany;
-  prisma.comedyContent.count = (async (args: { where: { status?: string; deletedAt: null } }) => {
+  prisma.comedyContent.count = (async (args: { where: Parameters<typeof matches>[0] & { deletedAt: null } }) => {
     assert.equal(args.where.deletedAt, null);
-    return !current.deletedAt && current.status === args.where.status ? 1 : 0;
+    return matches(args.where) ? 1 : 0;
   }) as typeof prisma.comedyContent.count;
-  prisma.comedyContent.findUnique = (async () => structuredClone(current)) as typeof prisma.comedyContent.findUnique;
+  prisma.comedyContent.findUnique = (async (args?: { where?: { id?: string } }) => {
+    if (args?.where?.id && args.where.id !== current.id) return null;
+    return structuredClone(current);
+  }) as typeof prisma.comedyContent.findUnique;
   prisma.comedyModerationEvent.findMany = (async () =>
     events.map((event, index) => ({
       id: `event-${index}`,
@@ -219,6 +242,53 @@ describe('Comedy admin moderation', () => {
     assert.ok(denied[0].status === 'rejected' && denied[0].reason instanceof ConflictError);
   });
 
+  it('lists every non-deleted status and filters the catalog', async () => {
+    const store = install(row({ status: ComedyContentStatus.REJECTED, title: 'Sketch night' }));
+    const all = await ComedyModerationService.catalog({ page: 1, limit: 20 });
+    assert.equal(all.totalCount, 1);
+    assert.equal(all.items[0].status, ComedyContentStatus.REJECTED);
+    assert.equal(all.items[0].title, 'Sketch night');
+    assert.equal(JSON.stringify(all.items[0]).includes('thumbnailObjectKey'), false);
+    const missed = await ComedyModerationService.catalog({ page: 1, limit: 20, status: ComedyContentStatus.PUBLISHED });
+    assert.deepEqual(missed.items, []);
+    const titled = await ComedyModerationService.catalog({ page: 1, limit: 20, q: 'sketch' });
+    assert.equal(titled.items.length, 1);
+    const otherCategory = await ComedyModerationService.catalog({ page: 1, limit: 20, category: 'animated' });
+    assert.deepEqual(otherCategory.items, []);
+    const pageTwo = await ComedyModerationService.catalog({ page: 2, limit: 20 });
+    assert.deepEqual(pageTwo.items, []);
+    store.read().deletedAt = new Date();
+    const hidden = await ComedyModerationService.catalog({ page: 1, limit: 20 });
+    assert.equal(hidden.totalCount, 0);
+  });
+
+  it('soft-deletes approved and published highlights and records one REMOVE event', async () => {
+    const approved = install(row({ status: ComedyContentStatus.APPROVED }));
+    const removedApproved = await ComedyModerationService.remove(CONTENT, ADMIN);
+    assert.equal(removedApproved.status, ComedyContentStatus.APPROVED);
+    assert.ok(approved.read().deletedAt instanceof Date);
+    assert.equal(approved.read().deletedById, ADMIN);
+    assert.equal(approved.events()[0].action, 'REMOVE');
+    assert.equal(approved.events()[0].previousStatus, ComedyContentStatus.APPROVED);
+    await assert.rejects(() => ComedyModerationService.remove(CONTENT, ADMIN), NotFoundError);
+    assert.equal(approved.events().length, 1);
+
+    const published = install(row({ status: ComedyContentStatus.PUBLISHED, isFeatured: true }));
+    await ComedyModerationService.remove(CONTENT, ADMIN);
+    assert.equal(published.read().status, ComedyContentStatus.PUBLISHED);
+    assert.ok(published.read().deletedAt instanceof Date);
+    assert.equal(published.events()[0].action, 'REMOVE');
+    assert.equal(publicComedyWhere.deletedAt, null);
+    assert.equal(publicComedyWhere.status, ComedyContentStatus.PUBLISHED);
+
+    await assert.rejects(() => ComedyModerationService.remove('dddddddd-dddd-4ddd-8ddd-dddddddddddd', ADMIN), NotFoundError);
+
+    const failing = install(row({ status: ComedyContentStatus.PUBLISHED }), { failEvent: true });
+    await assert.rejects(() => ComedyModerationService.remove(CONTENT, ADMIN), /event insert failed/);
+    assert.equal(failing.read().deletedAt, null);
+    assert.equal(failing.events().length, 0);
+  });
+
   it('allows only an admin token to open the queue', async () => {
     install();
     const app = await buildApp();
@@ -241,6 +311,15 @@ describe('Comedy admin moderation', () => {
     assert.equal(allowed.statusCode, 200);
     assert.equal(allowed.json().data.items.length, 1);
     assert.equal(allowed.json().data.pagination.limit, 20);
+    const removeUrl = `/api/v1/admin/comedy/highlights/${CONTENT}/remove`;
+    const anonymousRemove = await app.inject({ method: 'POST', url: removeUrl });
+    assert.equal(anonymousRemove.statusCode, 401);
+    const creatorRemove = await app.inject({
+      method: 'POST',
+      url: removeUrl,
+      headers: { authorization: `Bearer ${creator}` },
+    });
+    assert.equal(creatorRemove.statusCode, 403);
     await app.close();
   });
 });

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ComedyContentStatus } from '@prisma/client';
 import { FastifySchema } from 'fastify';
 import { SYSTEM_CONSTANTS } from '../config/constants.js';
 import { swaggerErrorEnvelope, swaggerSuccessEnvelope } from './auth.schema.js';
@@ -16,6 +17,29 @@ export const comedyModerationPageQuerySchema = z
   .strict();
 
 export type ComedyModerationPageQuery = z.infer<typeof comedyModerationPageQuerySchema>;
+
+export const comedyCatalogQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce
+      .number()
+      .int()
+      .min(1)
+      .max(SYSTEM_CONSTANTS.MAX_PAGE_LIMIT)
+      .default(SYSTEM_CONSTANTS.DEFAULT_PAGE_LIMIT),
+    q: z.string().trim().min(1).max(80).optional(),
+    status: z.nativeEnum(ComedyContentStatus).optional(),
+    category: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+      .optional(),
+  })
+  .strict();
+
+export type ComedyCatalogQuery = z.infer<typeof comedyCatalogQuerySchema>;
 
 export const comedyModerationIdParamSchema = z
   .object({
@@ -59,6 +83,41 @@ function actionSchema(summary: string, message: string): FastifySchema {
     },
   };
 }
+
+export const listComedyCatalogSwaggerSchema: FastifySchema = {
+  tags: ['Comedy Highlights'],
+  summary: 'List comedy highlights for administrators',
+  description:
+    'ADMIN only. Every non-deleted highlight. Optional title search, status, and category slug. Object keys are not returned.',
+  security: [{ bearerAuth: [] }],
+  response: {
+    200: swaggerSuccessEnvelope(
+      { type: 'object', additionalProperties: true },
+      'Comedy highlights retrieved successfully',
+    ),
+    401: swaggerErrorEnvelope('Unauthorized'),
+    403: swaggerErrorEnvelope('Forbidden'),
+  },
+};
+
+export const removeComedyHighlightSwaggerSchema: FastifySchema = {
+  tags: ['Comedy Highlights'],
+  summary: 'Soft-delete a comedy highlight',
+  description:
+    'ADMIN only. Sets deletedAt and writes a REMOVE moderation event in the same transaction. Missing and already-deleted rows are 404.',
+  security: [{ bearerAuth: [] }],
+  params: {
+    type: 'object',
+    required: ['id'],
+    properties: { id: { type: 'string', format: 'uuid' } },
+  },
+  response: {
+    200: swaggerSuccessEnvelope(decisionSchema, 'Comedy highlight removed'),
+    401: swaggerErrorEnvelope('Unauthorized'),
+    403: swaggerErrorEnvelope('Forbidden'),
+    404: swaggerErrorEnvelope('Comedy highlight not found'),
+  },
+};
 
 export const listComedyModerationQueueSwaggerSchema: FastifySchema = {
   tags: ['Comedy Highlights'],
@@ -116,7 +175,10 @@ export const getComedyHighlightReviewSwaggerSchema: FastifySchema = {
     properties: { id: { type: 'string', format: 'uuid' } },
   },
   response: {
-    200: swaggerSuccessEnvelope(queueItemSchema, 'Comedy highlight retrieved successfully'),
+    200: swaggerSuccessEnvelope(
+      queueItemSchema,
+      'Comedy highlight retrieved successfully',
+    ),
     401: swaggerErrorEnvelope('Unauthorized'),
     403: swaggerErrorEnvelope('Forbidden'),
     404: swaggerErrorEnvelope('Comedy highlight not found'),
@@ -129,7 +191,10 @@ export const listComedyModerationHistorySwaggerSchema: FastifySchema = {
   security: [{ bearerAuth: [] }],
   response: {
     200: swaggerSuccessEnvelope(
-      { type: 'object', properties: { items: { type: 'array', items: queueItemSchema } } },
+      {
+        type: 'object',
+        properties: { items: { type: 'array', items: queueItemSchema } },
+      },
       'Comedy moderation history retrieved successfully',
     ),
     404: swaggerErrorEnvelope('Comedy highlight not found'),

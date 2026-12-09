@@ -1,6 +1,7 @@
 import { FastifyReply, FastifyRequest } from 'fastify';
 import {
   approveComedyHighlightSchema,
+  comedyCatalogQuerySchema,
   comedyModerationIdParamSchema,
   comedyModerationPageQuerySchema,
   emptyModerationBodySchema,
@@ -14,6 +15,19 @@ function idOf(request: FastifyRequest): string {
 }
 
 export class ComedyModerationController {
+  static async catalog(request: FastifyRequest, reply: FastifyReply) {
+    const query = comedyCatalogQuerySchema.parse(request.query ?? {});
+    const result = await ComedyModerationService.catalog(query);
+    return sendPaginated(
+      reply,
+      result.items,
+      result.totalCount,
+      query.page,
+      query.limit,
+      'Comedy highlights retrieved successfully',
+    );
+  }
+
   static async queue(request: FastifyRequest, reply: FastifyReply) {
     const query = comedyModerationPageQuerySchema.parse(request.query ?? {});
     const result = await ComedyModerationService.queue(query);
@@ -47,13 +61,21 @@ export class ComedyModerationController {
 
   static async approve(request: FastifyRequest, reply: FastifyReply) {
     const body = approveComedyHighlightSchema.parse(request.body ?? {});
-    const result = await ComedyModerationService.approve(idOf(request), request.user.id, body.note);
+    const result = await ComedyModerationService.approve(
+      idOf(request),
+      request.user.id,
+      body.note,
+    );
     return sendSuccess(reply, result, 'Comedy highlight approved');
   }
 
   static async reject(request: FastifyRequest, reply: FastifyReply) {
     const body = rejectComedyHighlightSchema.parse(request.body);
-    const result = await ComedyModerationService.reject(idOf(request), request.user.id, body.reason);
+    const result = await ComedyModerationService.reject(
+      idOf(request),
+      request.user.id,
+      body.reason,
+    );
     return sendSuccess(reply, result, 'Comedy highlight rejected');
   }
 
@@ -65,7 +87,10 @@ export class ComedyModerationController {
 
   static async unpublish(request: FastifyRequest, reply: FastifyReply) {
     emptyModerationBodySchema.parse(request.body ?? {});
-    const result = await ComedyModerationService.unpublish(idOf(request), request.user.id);
+    const result = await ComedyModerationService.unpublish(
+      idOf(request),
+      request.user.id,
+    );
     return sendSuccess(reply, result, 'Comedy highlight unpublished');
   }
 
@@ -75,9 +100,18 @@ export class ComedyModerationController {
     return sendSuccess(reply, result, 'Comedy highlight featured');
   }
 
+  static async remove(request: FastifyRequest, reply: FastifyReply) {
+    emptyModerationBodySchema.parse(request.body ?? {});
+    const result = await ComedyModerationService.remove(idOf(request), request.user.id);
+    return sendSuccess(reply, result, 'Comedy highlight removed');
+  }
+
   static async unfeature(request: FastifyRequest, reply: FastifyReply) {
     emptyModerationBodySchema.parse(request.body ?? {});
-    const result = await ComedyModerationService.unfeature(idOf(request), request.user.id);
+    const result = await ComedyModerationService.unfeature(
+      idOf(request),
+      request.user.id,
+    );
     return sendSuccess(reply, result, 'Comedy highlight unfeatured');
   }
 }

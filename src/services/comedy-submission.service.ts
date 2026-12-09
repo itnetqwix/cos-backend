@@ -42,7 +42,10 @@ export interface ComedySubmissionView {
   submittedByRole: Role;
 }
 
-function thumbnailKeyFor(userId: string, objectKey: string | null | undefined): string | null {
+function thumbnailKeyFor(
+  userId: string,
+  objectKey: string | null | undefined,
+): string | null {
   if (!objectKey) return null;
   const parsed = parseComedyThumbnailObjectKey(objectKey);
   if (!parsed || parsed.userId !== userId) {
@@ -56,10 +59,7 @@ function profileUrl(value: string | null | undefined): string | null {
   return assertComedyProfileUrl(value);
 }
 
-function writeData(
-  userId: string,
-  input: ComedySubmissionBody,
-): ComedyWriteData {
+function writeData(userId: string, input: ComedySubmissionBody): ComedyWriteData {
   const source = normalizeComedySourceUrl(input.sourceUrl);
   return {
     title: input.title,
@@ -99,14 +99,20 @@ export function toSubmissionView(row: ComedySubmissionRow): ComedySubmissionView
   };
 }
 
-function patchData(userId: string, input: ComedySubmissionPatch): Prisma.ComedyContentUncheckedUpdateInput {
+function patchData(
+  userId: string,
+  input: ComedySubmissionPatch,
+): Prisma.ComedyContentUncheckedUpdateInput {
   const data: Prisma.ComedyContentUncheckedUpdateInput = {};
   if (input.title !== undefined) data.title = input.title;
   if (input.description !== undefined) data.description = input.description;
   if (input.categoryId !== undefined) data.categoryId = input.categoryId;
-  if (input.sourceCreatorName !== undefined) data.sourceCreatorName = input.sourceCreatorName;
+  if (input.sourceCreatorName !== undefined)
+    data.sourceCreatorName = input.sourceCreatorName;
   if (input.sourceCreatorUrl !== undefined) {
-    data.sourceCreatorUrl = input.sourceCreatorUrl ? profileUrl(input.sourceCreatorUrl) : null;
+    data.sourceCreatorUrl = input.sourceCreatorUrl
+      ? profileUrl(input.sourceCreatorUrl)
+      : null;
   }
   if (input.thumbnailObjectKey !== undefined) {
     data.thumbnailObjectKey = input.thumbnailObjectKey
@@ -148,7 +154,10 @@ export class ComedySubmissionService {
       role: Role.ADMIN,
       status: publish ? ComedyContentStatus.PUBLISHED : ComedyContentStatus.APPROVED,
       publishedAt: publish ? new Date() : null,
-      data: writeData(userId, input),
+      data: writeData(userId, {
+        ...input,
+        description: input.description?.trim() ?? '',
+      }),
     });
     return toSubmissionView(row);
   }
@@ -173,7 +182,8 @@ export class ComedySubmissionService {
   }
 
   static async updateOwn(userId: string, id: string, input: ComedySubmissionPatch) {
-    if (input.categoryId) await ComedySubmissionRepository.assertCategory(input.categoryId);
+    if (input.categoryId)
+      await ComedySubmissionRepository.assertCategory(input.categoryId);
     const current = await ComedySubmissionRepository.findOwned(id, userId);
     const nextStatus =
       current.status === ComedyContentStatus.REJECTED
@@ -189,7 +199,8 @@ export class ComedySubmissionService {
   }
 
   static async updateAsAdmin(userId: string, id: string, input: ComedySubmissionPatch) {
-    if (input.categoryId) await ComedySubmissionRepository.assertCategory(input.categoryId);
+    if (input.categoryId)
+      await ComedySubmissionRepository.assertCategory(input.categoryId);
     const row = await ComedySubmissionRepository.updateAsAdmin({
       id,
       actorId: userId,

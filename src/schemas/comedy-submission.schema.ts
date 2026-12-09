@@ -28,7 +28,9 @@ export const comedySubmissionBodySchema = z
 export type ComedySubmissionBody = z.infer<typeof comedySubmissionBodySchema>;
 
 export const adminComedySubmissionBodySchema = comedySubmissionBodySchema
+  .omit({ description: true })
   .extend({
+    description: z.string().trim().max(2000).optional(),
     publish: z.boolean().optional(),
   })
   .strict();
@@ -46,7 +48,9 @@ export const comedySubmissionPatchSchema = z
     thumbnailObjectKey: z.string().trim().min(1).max(300).nullable().optional(),
   })
   .strict()
-  .refine((value) => Object.keys(value).length > 0, { message: 'At least one field is required' });
+  .refine((value) => Object.keys(value).length > 0, {
+    message: 'At least one field is required',
+  });
 
 export type ComedySubmissionPatch = z.infer<typeof comedySubmissionPatchSchema>;
 
@@ -111,7 +115,8 @@ export const createCreatorSubmissionSwaggerSchema: FastifySchema = {
 export const presignComedyThumbnailSwaggerSchema: FastifySchema = {
   tags: ['Comedy Highlights'],
   summary: 'Presign a comedy thumbnail upload',
-  description: 'Private PUT for a comedy/{userId}/{uuid} JPEG, PNG, or WebP. The bucket stays private.',
+  description:
+    'Private PUT for a comedy/{userId}/{uuid} JPEG, PNG, or WebP. The bucket stays private.',
   security: [{ bearerAuth: [] }],
   response: {
     200: swaggerSuccessEnvelope(presignSchema, 'Thumbnail upload prepared'),
@@ -137,7 +142,10 @@ export const getOwnSubmissionSwaggerSchema: FastifySchema = {
   summary: 'Get one submission owned by the authenticated creator',
   security: [{ bearerAuth: [] }],
   response: {
-    200: swaggerSuccessEnvelope(submissionSchema, 'Comedy submission retrieved successfully'),
+    200: swaggerSuccessEnvelope(
+      submissionSchema,
+      'Comedy submission retrieved successfully',
+    ),
     404: swaggerErrorEnvelope('Submission not found'),
   },
 };
@@ -171,7 +179,8 @@ export const createAdminSubmissionSwaggerSchema: FastifySchema = {
 export const patchAdminSubmissionSwaggerSchema: FastifySchema = {
   tags: ['Comedy Highlights'],
   summary: 'Edit comedy highlight fields as an administrator',
-  description: 'ADMIN only. Does not approve, feature, or publish. Removed rows are rejected.',
+  description:
+    'ADMIN only. Does not approve, feature, or publish. Removed rows are rejected.',
   security: [{ bearerAuth: [] }],
   response: {
     200: swaggerSuccessEnvelope(submissionSchema, 'Comedy highlight updated'),
