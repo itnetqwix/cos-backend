@@ -7,6 +7,30 @@ const NOT_FOUND = 'Comedy highlight not found';
 const REMOVED = 'This highlight has been removed';
 const ILLEGAL = 'This highlight cannot make that transition';
 
+const catalogSelect = {
+  id: true,
+  title: true,
+  platform: true,
+  status: true,
+  isFeatured: true,
+  publishedAt: true,
+  createdAt: true,
+  category: { select: { id: true, name: true, slug: true } },
+  submitter: { select: { id: true, name: true, role: true } },
+} satisfies Prisma.ComedyContentSelect;
+
+export interface CatalogItem {
+  id: string;
+  title: string;
+  platform: string;
+  status: ComedyContentStatus;
+  isFeatured: boolean;
+  publishedAt: string | null;
+  createdAt: string;
+  category: { id: string; name: string; slug: string };
+  submitter: { id: string; name: string; role: string };
+}
+
 const queueSelect = {
   id: true,
   title: true,
@@ -103,14 +127,20 @@ function toDecision(row: DecisionRow): ModerationDecision {
 
 async function lock(tx: Prisma.TransactionClient, id: string): Promise<DecisionRow> {
   await tx.$queryRaw`SELECT "id" FROM "comedy_contents" WHERE "id" = ${id} FOR UPDATE`;
-  const row = await tx.comedyContent.findUnique({ where: { id }, select: decisionSelect });
+  const row = await tx.comedyContent.findUnique({
+    where: { id },
+    select: decisionSelect,
+  });
   if (!row) throw new NotFoundError(NOT_FOUND);
   if (row.deletedAt) throw new ValidationError(REMOVED);
   return row;
 }
 
 export class ComedyModerationRepository {
-  static async queue(skip: number, take: number): Promise<{ items: QueueItem[]; totalCount: number }> {
+  static async queue(
+    skip: number,
+    take: number,
+  ): Promise<{ items: QueueItem[]; totalCount: number }> {
     const where: Prisma.ComedyContentWhereInput = {
       status: ComedyContentStatus.PENDING_REVIEW,
       deletedAt: null,
@@ -131,8 +161,54 @@ export class ComedyModerationRepository {
     };
   }
 
+  static async catalog(input: {
+    skip: number;
+    take: number;
+    q?: string;
+    status?: ComedyContentStatus;
+    category?: string;
+  }): Promise<{ items: CatalogItem[]; totalCount: number }> {
+    const where: Prisma.ComedyContentWhereInput = {
+      deletedAt: null,
+      ...(input.status ? { status: input.status } : {}),
+      ...(input.category ? { category: { slug: input.category } } : {}),
+      ...(input.q ? { title: { contains: input.q, mode: 'insensitive' } } : {}),
+    };
+    const [rows, totalCount] = await Promise.all([
+      prisma.comedyContent.findMany({
+        where,
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        skip: input.skip,
+        take: input.take,
+        select: catalogSelect,
+      }),
+      prisma.comedyContent.count({ where }),
+    ]);
+    return {
+      totalCount,
+      items: rows.map((row) => ({
+        id: row.id,
+        title: row.title,
+        platform: row.platform,
+        status: row.status,
+        isFeatured: row.isFeatured,
+        publishedAt: iso(row.publishedAt),
+        createdAt: row.createdAt.toISOString(),
+        category: {
+          id: row.category.id,
+          name: row.category.name,
+          slug: row.category.slug,
+        },
+        submitter: row.submitter,
+      })),
+    };
+  }
+
   static async review(id: string): Promise<QueueItem> {
-    const row = await prisma.comedyContent.findUnique({ where: { id }, select: queueSelect });
+    const row = await prisma.comedyContent.findUnique({
+      where: { id },
+      select: queueSelect,
+    });
     if (!row || row.deletedAt) throw new NotFoundError(NOT_FOUND);
     return toQueueItem(row);
   }
@@ -142,7 +218,10 @@ export class ComedyModerationRepository {
     skip: number,
     take: number,
   ): Promise<{ items: Array<Record<string, unknown>>; totalCount: number }> {
-    const exists = await prisma.comedyContent.findUnique({ where: { id }, select: { id: true } });
+    const exists = await prisma.comedyContent.findUnique({
+      where: { id },
+      select: { id: true },
+    });
     if (!exists) throw new NotFoundError(NOT_FOUND);
     const where = { contentId: id };
     const [rows, totalCount] = await Promise.all([
@@ -177,9 +256,14 @@ export class ComedyModerationRepository {
     };
   }
 
-  static approve(id: string, actorId: string, note?: string): Promise<ModerationDecision> {
+  static approve(
+    id: string,
+    actorId: string,
+    note?: string,
+  ): Promise<ModerationDecision> {
     return this.transition(id, actorId, (row) => {
-      if (row.status !== ComedyContentStatus.PENDING_REVIEW) throw new ConflictError(ILLEGAL);
+      if (row.status !== ComedyContentStatus.PENDING_REVIEW)
+        throw new ConflictError(ILLEGAL);
       const reviewedAt = new Date();
       return {
         action: 'APPROVE',
@@ -195,9 +279,14 @@ export class ComedyModerationRepository {
     });
   }
 
-  static reject(id: string, actorId: string, reason: string): Promise<ModerationDecision> {
+  static reject(
+    id: string,
+    actorId: string,
+    reason: string,
+  ): Promise<ModerationDecision> {
     return this.transition(id, actorId, (row) => {
-      if (row.status !== ComedyContentStatus.PENDING_REVIEW) throw new ConflictError(ILLEGAL);
+      if (row.status !== ComedyContentStatus.PENDING_REVIEW)
+        throw new ConflictError(ILLEGAL);
       const reviewedAt = new Date();
       return {
         action: 'REJECT',
@@ -255,7 +344,11 @@ export class ComedyModerationRepository {
 
   static feature(id: string, actorId: string): Promise<ModerationDecision> {
     return this.transition(id, actorId, (row) => {
-      if (row.status !== ComedyContentStatus.PUBLISHED || !row.category.isActive || row.isFeatured) {
+      if (
+        row.status !== ComedyContentStatus.PUBLISHED ||
+        !row.category.isActive ||
+        row.isFeatured
+      ) {
         throw new ConflictError(ILLEGAL);
       }
       return {
@@ -265,6 +358,33 @@ export class ComedyModerationRepository {
         newStatus: row.status,
         data: { isFeatured: true, featuredAt: new Date() },
       };
+    });
+  }
+
+  static async remove(id: string, actorId: string): Promise<ModerationDecision> {
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "comedy_contents" WHERE "id" = ${id} FOR UPDATE`;
+      const row = await tx.comedyContent.findUnique({
+        where: { id },
+        select: decisionSelect,
+      });
+      if (!row || row.deletedAt) throw new NotFoundError(NOT_FOUND);
+      const updated = await tx.comedyContent.update({
+        where: { id },
+        data: { deletedAt: new Date(), deletedById: actorId },
+        select: decisionSelect,
+      });
+      await tx.comedyModerationEvent.create({
+        data: {
+          contentId: id,
+          actorId,
+          action: 'REMOVE',
+          previousStatus: row.status,
+          newStatus: row.status,
+          reason: null,
+        },
+      });
+      return toDecision(updated);
     });
   }
 

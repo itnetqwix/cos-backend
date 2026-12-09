@@ -149,6 +149,9 @@ describe('Comedy submissions', () => {
     assert.equal(comedySubmissionBodySchema.safeParse(body({ isFeatured: true })).success, false);
     assert.equal(comedySubmissionBodySchema.safeParse(body({ publish: true })).success, false);
     assert.equal(adminComedySubmissionBodySchema.safeParse(body({ publish: true })).success, true);
+    const optionalDescription = { ...body(), description: undefined };
+    assert.equal(adminComedySubmissionBodySchema.safeParse(optionalDescription).success, true);
+    assert.equal(comedySubmissionBodySchema.safeParse(optionalDescription).success, false);
   });
 
   it('creates a pending creator submission and an approved unpublished admin submission', async () => {
