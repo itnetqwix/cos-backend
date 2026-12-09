@@ -569,6 +569,47 @@ export function parseBannerObjectKey(
   };
 }
 
+/**
+ * Comedy highlight thumbnails. Private bucket, same presign flow as avatars.
+ * Pattern: comedy/{userId}/{uuid}.{ext}
+ * GIF is not accepted. The bucket is not made public.
+ */
+export const COMEDY_THUMBNAIL_CONTENT_TYPES = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+} as const;
+
+export type AllowedComedyThumbnailContentType = keyof typeof COMEDY_THUMBNAIL_CONTENT_TYPES;
+
+const COMEDY_THUMBNAIL_KEY_PATTERN =
+  /^comedy\/([0-9a-f-]{36})\/([0-9a-f-]{36})\.(jpg|png|webp)$/i;
+
+export function isAllowedComedyThumbnailContentType(
+  contentType: string,
+): contentType is AllowedComedyThumbnailContentType {
+  return Object.prototype.hasOwnProperty.call(COMEDY_THUMBNAIL_CONTENT_TYPES, contentType);
+}
+
+export function buildComedyThumbnailObjectKey(userId: string, contentType: string): string {
+  if (!isAllowedComedyThumbnailContentType(contentType)) {
+    throw new ValidationError('Thumbnail must be a JPEG, PNG, or WebP');
+  }
+  return `comedy/${userId}/${randomUUID()}.${COMEDY_THUMBNAIL_CONTENT_TYPES[contentType]}`;
+}
+
+export function parseComedyThumbnailObjectKey(
+  objectKey: string,
+): { userId: string; objectId: string; extension: string } | null {
+  const match = COMEDY_THUMBNAIL_KEY_PATTERN.exec(objectKey);
+  if (!match) return null;
+  return {
+    userId: match[1],
+    objectId: match[2],
+    extension: match[3].toLowerCase(),
+  };
+}
+
 export function isSignableObjectKey(objectKey: string): boolean {
   return Boolean(
     parseSubmissionObjectKey(objectKey) ||
@@ -581,7 +622,8 @@ export function isSignableObjectKey(objectKey: string): boolean {
     parseDatingPhotoObjectKey(objectKey) ||
     parseDatingChatAttachmentKey(objectKey) ||
     parseDatingVerificationPhotoKey(objectKey) ||
-    parseDatingVerificationClipKey(objectKey),
+    parseDatingVerificationClipKey(objectKey) ||
+    parseComedyThumbnailObjectKey(objectKey),
   );
 }
 
