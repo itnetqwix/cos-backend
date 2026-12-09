@@ -141,15 +141,25 @@ export class ComedyPublicRepository {
   }
 }
 
+const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
+
 export function youtubeEmbed(platform: ComedySourcePlatform, externalId: string): {
   embedPath: string | null;
   embedUrl: string | null;
 } {
-  if (platform === ComedySourcePlatform.YOUTUBE && /^[A-Za-z0-9_-]{11}$/.test(externalId)) {
+  if (platform === ComedySourcePlatform.YOUTUBE && YOUTUBE_ID.test(externalId)) {
     return {
       embedPath: `/embed/${externalId}`,
       embedUrl: `https://www.youtube-nocookie.com/embed/${externalId}`,
     };
   }
   return { embedPath: null, embedUrl: null };
+}
+
+/** Public YouTube poster. Used when the highlight has no uploaded thumbnail. */
+export function youtubePosterUrl(platform: ComedySourcePlatform, externalId: string): string | null {
+  if (platform === ComedySourcePlatform.YOUTUBE && YOUTUBE_ID.test(externalId)) {
+    return `https://i.ytimg.com/vi/${externalId}/hqdefault.jpg`;
+  }
+  return null;
 }

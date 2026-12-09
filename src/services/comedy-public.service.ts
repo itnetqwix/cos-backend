@@ -5,6 +5,7 @@ import {
   PublicComedyRow,
   publicComedyWhere,
   youtubeEmbed,
+  youtubePosterUrl,
 } from '../repositories/comedy-public.repository.js';
 import { NotFoundError } from '../utils/response.js';
 
@@ -21,7 +22,7 @@ export interface PublicComedyHighlight {
   embedUrl: string | null;
   sourceCreatorName: string | null;
   sourceCreatorUrl: string | null;
-  thumbnailUrl: null;
+  thumbnailUrl: string | null;
   likeCount: number;
   isFeatured: boolean;
   publishedAt: string | null;
@@ -150,7 +151,7 @@ export class ComedyPublicService {
         embedUrl: embed.embedUrl,
         sourceCreatorName: row.sourceCreatorName,
         sourceCreatorUrl: row.sourceCreatorUrl,
-        thumbnailUrl: null,
+        thumbnailUrl: youtubePosterUrl(row.platform, row.externalId),
         likeCount: row.likeCount,
         isFeatured: row.isFeatured,
         publishedAt: row.publishedAt ? row.publishedAt.toISOString() : null,
