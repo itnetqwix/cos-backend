@@ -104,6 +104,25 @@ export const unfeatureComedyHighlightSwaggerSchema = actionSchema(
   'Comedy highlight unfeatured',
 );
 
+export const getComedyHighlightReviewSwaggerSchema: FastifySchema = {
+  tags: ['Comedy Highlights'],
+  summary: 'Read one comedy highlight for moderation',
+  description:
+    'ADMIN only. Returns the normalized source URL and a YouTube embed URL so a pending highlight can be played. Object keys are not returned.',
+  security: [{ bearerAuth: [] }],
+  params: {
+    type: 'object',
+    required: ['id'],
+    properties: { id: { type: 'string', format: 'uuid' } },
+  },
+  response: {
+    200: swaggerSuccessEnvelope(queueItemSchema, 'Comedy highlight retrieved successfully'),
+    401: swaggerErrorEnvelope('Unauthorized'),
+    403: swaggerErrorEnvelope('Forbidden'),
+    404: swaggerErrorEnvelope('Comedy highlight not found'),
+  },
+};
+
 export const listComedyModerationHistorySwaggerSchema: FastifySchema = {
   tags: ['Comedy Highlights'],
   summary: 'List moderation events for a comedy highlight',

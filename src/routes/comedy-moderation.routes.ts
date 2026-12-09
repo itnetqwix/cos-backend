@@ -5,6 +5,7 @@ import { authorizeRoles } from '../middleware/auth.middleware.js';
 import {
   approveComedyHighlightSwaggerSchema,
   featureComedyHighlightSwaggerSchema,
+  getComedyHighlightReviewSwaggerSchema,
   listComedyModerationHistorySwaggerSchema,
   listComedyModerationQueueSwaggerSchema,
   publishComedyHighlightSwaggerSchema,
@@ -20,6 +21,11 @@ export async function registerComedyModerationRoutes(fastify: FastifyInstance): 
     '/admin/comedy/highlights/queue',
     { ...admin, schema: listComedyModerationQueueSwaggerSchema },
     ComedyModerationController.queue,
+  );
+  fastify.get(
+    '/admin/comedy/highlights/:id',
+    { ...admin, schema: getComedyHighlightReviewSwaggerSchema },
+    ComedyModerationController.review,
   );
   fastify.get(
     '/admin/comedy/highlights/:id/history',

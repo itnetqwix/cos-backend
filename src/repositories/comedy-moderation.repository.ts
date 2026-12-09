@@ -1,5 +1,6 @@
-import { ComedyContentStatus, Prisma } from '@prisma/client';
+import { ComedyContentStatus, ComedySourcePlatform, Prisma } from '@prisma/client';
 import { prisma } from '../config/database.js';
+import { youtubeEmbed } from './comedy-public.repository.js';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/response.js';
 
 const NOT_FOUND = 'Comedy highlight not found';
@@ -12,7 +13,10 @@ const queueSelect = {
   description: true,
   status: true,
   platform: true,
+  externalId: true,
+  normalizedUrl: true,
   thumbnailObjectKey: true,
+  deletedAt: true,
   createdAt: true,
   category: { select: { id: true, name: true, slug: true, isActive: true } },
   submitter: { select: { id: true, name: true, role: true } },
@@ -52,10 +56,31 @@ export interface QueueItem {
   description: string;
   status: ComedyContentStatus;
   platform: string;
+  normalizedUrl: string;
+  embedUrl: string | null;
   createdAt: string;
   hasThumbnail: boolean;
   category: { id: string; name: string; slug: string };
   submitter: { id: string; name: string; role: string };
+}
+
+type QueueRow = Prisma.ComedyContentGetPayload<{ select: typeof queueSelect }>;
+
+function toQueueItem(row: QueueRow, createdAt = row.createdAt.toISOString()): QueueItem {
+  const embed = youtubeEmbed(row.platform as ComedySourcePlatform, row.externalId);
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    status: row.status,
+    platform: row.platform,
+    normalizedUrl: row.normalizedUrl,
+    embedUrl: embed.embedUrl,
+    createdAt,
+    hasThumbnail: Boolean(row.thumbnailObjectKey),
+    category: { id: row.category.id, name: row.category.name, slug: row.category.slug },
+    submitter: row.submitter,
+  };
 }
 
 function iso(value: Date | null): string | null {
@@ -102,18 +127,14 @@ export class ComedyModerationRepository {
     ]);
     return {
       totalCount,
-      items: rows.map((row) => ({
-        id: row.id,
-        title: row.title,
-        description: row.description,
-        status: row.status,
-        platform: row.platform,
-        createdAt: row.createdAt.toISOString(),
-        hasThumbnail: Boolean(row.thumbnailObjectKey),
-        category: { id: row.category.id, name: row.category.name, slug: row.category.slug },
-        submitter: row.submitter,
-      })),
+      items: rows.map((row) => toQueueItem(row)),
     };
+  }
+
+  static async review(id: string): Promise<QueueItem> {
+    const row = await prisma.comedyContent.findUnique({ where: { id }, select: queueSelect });
+    if (!row || row.deletedAt) throw new NotFoundError(NOT_FOUND);
+    return toQueueItem(row);
   }
 
   static async history(
