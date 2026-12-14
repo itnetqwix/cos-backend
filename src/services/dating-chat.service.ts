@@ -11,6 +11,7 @@ import {
   DatingNotificationRepository,
 } from '../repositories/dating-safety.repository.js';
 import { DatingProfileRepository } from '../repositories/dating-profile.repository.js';
+import { assertSingleDatingOwner } from './dating-access.js';
 import {
   AppError,
   ForbiddenError,
@@ -217,7 +218,7 @@ export class DatingChatService {
         body,
         relatedEntityId: conversationId,
       });
-      publishDating([other.userId], { type: 'message', conversationId, message: view });
+      publishDating([assertSingleDatingOwner(other)], { type: 'message', conversationId, message: view });
     }
     return view;
   }
@@ -270,7 +271,7 @@ export class DatingChatService {
     );
     const other = await DatingProfileRepository.findById(otherId);
     if (other) {
-      publishDating([other.userId], {
+      publishDating([assertSingleDatingOwner(other)], {
         type: 'read',
         conversationId,
         userId,

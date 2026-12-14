@@ -1,5 +1,5 @@
 import { FastifyInstance } from 'fastify';
-import { Role } from '@prisma/client';
+import { DatingAuthController } from '../controllers/dating-auth.controller.js';
 import { DatingChatController } from '../controllers/dating-chat.controller.js';
 import { DatingMatchController } from '../controllers/dating-match.controller.js';
 import {
@@ -11,8 +11,9 @@ import {
   DatingLivenessController,
   DatingOnboardingController,
 } from '../controllers/dating-onboarding.controller.js';
-import { authorizeRoles, requireActiveCreator } from '../middleware/auth.middleware.js';
+import { authenticateDating, requireDatingStaff } from '../middleware/dating-auth.middleware.js';
 import {
+  authCredentialRateLimit,
   datingHandoffExchangeRateLimit,
   datingLikeRateLimit,
   datingMessageRateLimit,
@@ -41,6 +42,12 @@ import {
   submitVerificationCaptureSwaggerSchema,
   verifyPhoneCodeSwaggerSchema,
 } from '../schemas/dating-onboarding.schema.js';
+import {
+  datingLoginSwaggerSchema,
+  datingLogoutSwaggerSchema,
+  datingRegisterSwaggerSchema,
+  datingSessionSwaggerSchema,
+} from '../schemas/dating-auth.schema.js';
 import {
   adminBanDatingProfileSwaggerSchema,
   adminDatingReportSwaggerSchema,
@@ -89,8 +96,35 @@ export async function registerDatingRoutes(fastify: FastifyInstance): Promise<vo
   // New array per route. @fastify/rate-limit pushes its hook onto the
   // onRequest array it is given. A shared array copies the photo-presign
   // limiter (10/hour, keyed by IP) onto every dating route.
-  const member = () => [fastify.authenticate, requireActiveCreator];
-  const admin = [fastify.authenticate, authorizeRoles(Role.ADMIN)];
+  const member = () => [authenticateDating];
+  const admin = [authenticateDating, requireDatingStaff];
+
+  fastify.post(
+    '/dating/auth/register',
+    {
+      schema: datingRegisterSwaggerSchema,
+      config: { rateLimit: authCredentialRateLimit },
+    },
+    DatingAuthController.register,
+  );
+  fastify.post(
+    '/dating/auth/login',
+    {
+      schema: datingLoginSwaggerSchema,
+      config: { rateLimit: authCredentialRateLimit },
+    },
+    DatingAuthController.login,
+  );
+  fastify.get(
+    '/dating/auth/session',
+    { schema: datingSessionSwaggerSchema, onRequest: member() },
+    DatingAuthController.session,
+  );
+  fastify.post(
+    '/dating/auth/logout',
+    { schema: datingLogoutSwaggerSchema, onRequest: member() },
+    DatingAuthController.logout,
+  );
 
   fastify.get(
     '/dating/profile/me',

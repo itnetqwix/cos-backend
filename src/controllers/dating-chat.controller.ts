@@ -1,5 +1,7 @@
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { HTTP_STATUS } from '../config/constants.js';
+import { env } from '../config/env.js';
+import { corsOriginDecision } from '../config/cors-policy.js';
 import { datingActorId, pageOf } from './dating-profile.controller.js';
 import {
   datingChatPresignSchema,
@@ -80,12 +82,22 @@ export class DatingChatController {
     };
     reply.raw.on('error', close);
     if (!reply.raw.headersSent) {
+      const origin = corsOriginDecision(
+        request.headers?.origin,
+        env.CORS_ORIGINS.split(','),
+      );
       reply.raw.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
-        'Access-Control-Allow-Origin': '*',
         'X-Accel-Buffering': 'no',
+        ...(origin
+          ? {
+              'Access-Control-Allow-Origin': origin,
+              'Access-Control-Allow-Credentials': 'true',
+              Vary: 'Origin',
+            }
+          : {}),
       });
     }
     write('retry: 3000\n\n');

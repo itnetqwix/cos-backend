@@ -10,7 +10,7 @@ import { env } from '../config/env.js';
 import { DatingVerificationRepository } from '../repositories/dating-onboarding.repository.js';
 import { DatingProfileRepository } from '../repositories/dating-profile.repository.js';
 import { DatingNotificationRepository } from '../repositories/dating-safety.repository.js';
-import { UserRepository } from '../repositories/user.repository.js';
+import { DatingAccountRepository } from '../repositories/dating-account.repository.js';
 import {
   ConflictError,
   ForbiddenError,
@@ -305,8 +305,8 @@ export class DatingLivenessService {
     let email: string | null = null;
     let code: string | null = null;
     if (handoff) {
-      const user = await UserRepository.findById(userId);
-      email = input.email ?? user?.email ?? null;
+      const account = await DatingAccountRepository.findById(userId);
+      email = input.email ?? account?.email ?? null;
       if (!email)
         throw new ValidationError('Add an email address to continue on your phone');
       code = generateHandoffCode();

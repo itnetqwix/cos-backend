@@ -3,6 +3,7 @@ import { isValidPhoneNumber, parsePhoneNumberFromString } from 'libphonenumber-j
 import { DatingOnboardingRepository } from '../repositories/dating-onboarding.repository.js';
 import { DatingProfileRepository } from '../repositories/dating-profile.repository.js';
 import { AppError, ConflictError, ValidationError } from '../utils/response.js';
+import { datingOwnerMatches } from './dating-access.js';
 import {
   ensureOnboarding,
   maskPhone,
@@ -33,7 +34,7 @@ export class DatingPhoneService {
     const phone = normalizePhone(rawPhone);
     const onboarding = await ensureOnboarding(userId);
     const owner = await DatingOnboardingRepository.findByPhone(phone);
-    if (owner && owner.userId !== userId) throw new ConflictError(PHONE_TAKEN);
+    if (owner && !datingOwnerMatches(owner, userId)) throw new ConflictError(PHONE_TAKEN);
     if (
       onboarding.pendingPhone === phone &&
       onboarding.otpSentAt &&
@@ -83,7 +84,7 @@ export class DatingPhoneService {
       throw new ValidationError('That code is not correct');
     }
     const owner = await DatingOnboardingRepository.findByPhone(phone);
-    if (owner && owner.userId !== userId) throw new ConflictError(PHONE_TAKEN);
+    if (owner && !datingOwnerMatches(owner, userId)) throw new ConflictError(PHONE_TAKEN);
     try {
       const updated = await DatingOnboardingRepository.update(userId, {
         phoneE164: phone,

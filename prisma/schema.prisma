@@ -1198,10 +1198,53 @@ enum DatingNotificationType {
   SYSTEM_NOTICE
 }
 
+enum DatingAccountRole {
+  MEMBER
+  STAFF
+}
+
+enum DatingAccountStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+/// Hippie Mates login. Not a Ripskis User, role, or JWT.
+model DatingAccount {
+  id              String              @id @default(uuid())
+  email           String              @unique
+  passwordHash    String
+  role            DatingAccountRole   @default(MEMBER)
+  status          DatingAccountStatus @default(ACTIVE)
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  sessions        DatingSession[]
+  profile         DatingProfile?
+  onboarding      DatingOnboarding?
+  reportsReviewed DatingReport[]      @relation("DatingReportAccountReviewer")
+
+  @@map("dating_accounts")
+}
+
+/// Server-side session. The cookie holds a signed id; logout deletes this row.
+model DatingSession {
+  id        String        @id
+  accountId String
+  account   DatingAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime      @default(now())
+
+  @@index([accountId])
+  @@map("dating_sessions")
+}
+
 model DatingProfile {
   id                        String                      @id @default(uuid())
-  userId                    String                      @unique
-  user                      User                        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Legacy Ripskis owner. Null for accounts created by Hippie Mates auth.
+  userId                    String?                     @unique
+  user                      User?                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Hippie Mates owner. Exactly one of userId or accountId is set.
+  accountId                 String?                     @unique
+  account                   DatingAccount?              @relation(fields: [accountId], references: [id], onDelete: Cascade)
   displayName               String
   birthDate                 DateTime?
   statedAge                 Int?
@@ -1282,9 +1325,11 @@ model DatingProfile {
 
 /// Resumable Ripmates onboarding state. Phone and OTP fields are private.
 model DatingOnboarding {
-  id              String    @id @default(uuid())
-  userId          String    @unique
-  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id              String         @id @default(uuid())
+  userId          String?        @unique
+  user            User?          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accountId       String?        @unique
+  account         DatingAccount? @relation(fields: [accountId], references: [id], onDelete: Cascade)
   currentStep     String    @default("phone")
   answers         Json      @default("{}")
   phoneE164       String?   @unique
@@ -1470,8 +1515,10 @@ model DatingReport {
   evidencePhotoKeys String[]             @default([])
   status            DatingReportStatus   @default(PENDING)
   resolutionNotes   String?              @db.Text
-  reviewedById      String?
-  reviewedBy        User?                @relation("DatingReportReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedById        String?
+  reviewedBy          User?                @relation("DatingReportReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedByAccountId String?
+  reviewedByAccount   DatingAccount?       @relation("DatingReportAccountReviewer", fields: [reviewedByAccountId], references: [id], onDelete: SetNull)
   reviewedAt        DateTime?
   createdAt         DateTime             @default(now())
   updatedAt         DateTime             @updatedAt

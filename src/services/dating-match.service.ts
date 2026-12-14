@@ -16,7 +16,7 @@ import {
   ValidationError,
 } from '../utils/response.js';
 import { HTTP_STATUS } from '../config/constants.js';
-import { requireDatingProfile } from './dating-access.js';
+import { assertSingleDatingOwner, requireDatingProfile } from './dating-access.js';
 import { DATING_COMMENT_MAX, DATING_LIKE_LIMIT_PER_DAY } from './dating-constants.js';
 import { assertDatingTextAllowed } from './dating-policy.js';
 import { readPrompts, datingPage, primaryPhoto } from './dating-view.js';
@@ -156,7 +156,7 @@ export class DatingMatchService {
       body: comment,
       relatedEntityId: like.id,
     });
-    publishDating([receiver.userId], {
+    publishDating([assertSingleDatingOwner(receiver)], {
       type: 'like_received',
       likeId: like.id,
       senderProfileId: sender.id,
@@ -206,8 +206,8 @@ export class DatingMatchService {
         relatedEntityId: created.id,
       }),
     ]);
-    publishDating([sender.userId], { type: 'match', match: payload });
-    publishDating([receiver.userId], { type: 'match', match: receiverPayload });
+    publishDating([assertSingleDatingOwner(sender)], { type: 'match', match: payload });
+    publishDating([assertSingleDatingOwner(receiver)], { type: 'match', match: receiverPayload });
     return { liked: true, isMatch: true, match: payload };
   }
 

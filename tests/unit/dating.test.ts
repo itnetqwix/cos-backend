@@ -741,9 +741,10 @@ describe('420 dating backend', { concurrency: false }, () => {
     resetDatingListeners();
     const request = new EventEmitter() as EventEmitter & {
       user: { id: string };
+      datingAccount: { id: string; email: string; role: 'MEMBER'; csrf: string; sessionId: string };
       raw: EventEmitter;
     };
-    request.user = { id: USER };
+    request.datingAccount = { id: USER, email: 'ada@hippie.test', role: 'MEMBER', csrf: 'csrf', sessionId: 'sess' };
     request.raw = new EventEmitter();
     const chunks: string[] = [];
     const raw = new EventEmitter() as EventEmitter & {
@@ -779,31 +780,48 @@ describe('420 dating backend', { concurrency: false }, () => {
     assert.equal(datingSubscriberCount(USER), 0);
   });
 
-  it('allows admins to ban and rejects creators on the moderation route', async () => {
-    UserRepository.findAccountGate = async () =>
-      ({ id: USER, role: Role.CREATOR, accountStatus: 'ACTIVE' }) as never;
+  it('rejects a Ripskis JWT and accepts a Hippie Mates staff session on ban', async () => {
     app = await buildApp();
     const creator = app.jwt.sign({
       id: USER,
       email: 'creator@ripskis.test',
       role: Role.CREATOR,
     });
-    const admin = app.jwt.sign({
-      id: ADMIN,
-      email: 'admin@ripskis.test',
-      role: Role.ADMIN,
-    });
-    const banned = await app.inject({
+    const rejected = await app.inject({
       method: 'PATCH',
       url: `/api/v1/admin/dating/profiles/${PROFILE}/ban`,
       headers: { authorization: `Bearer ${creator}` },
     });
-    assert.equal(banned.statusCode, 403);
-    assert.equal(banned.json().success, false);
+    assert.equal(rejected.statusCode, 401);
+    assert.equal(rejected.json().success, false);
 
     const missing = await app.inject({ method: 'GET', url: '/api/v1/dating/profile/me' });
     assert.equal(missing.statusCode, 401);
 
+    const { DatingAccountRepository, DatingSessionRepository } = await import(
+      '../../src/repositories/dating-account.repository.js'
+    );
+    const originalSession = DatingSessionRepository.findById;
+    const originalAccount = DatingAccountRepository.findById;
+    const { signDatingToken, hmSessionSetCookie } = await import('../../src/services/dating-session.js');
+    const csrf = 'staff-csrf-token-value';
+    const token = signDatingToken({
+      sub: ADMIN,
+      role: 'STAFF',
+      jti: 'staff-session',
+      csrf,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    DatingSessionRepository.findById = async () =>
+      ({ id: 'staff-session', accountId: ADMIN, expiresAt: new Date(Date.now() + 3600_000) }) as never;
+    DatingAccountRepository.findById = async () =>
+      ({
+        id: ADMIN,
+        email: 'staff@hippie.test',
+        role: 'STAFF',
+        status: 'ACTIVE',
+        passwordHash: 'x',
+      }) as never;
     let bannedId = '';
     DatingProfileRepository.findById = async () => profile() as never;
     DatingProfileRepository.updateStatus = async (_id, status) => {
@@ -813,11 +831,16 @@ describe('420 dating backend', { concurrency: false }, () => {
     const allowed = await app.inject({
       method: 'PATCH',
       url: `/api/v1/admin/dating/profiles/${PROFILE}/ban`,
-      headers: { authorization: `Bearer ${admin}` },
+      headers: {
+        cookie: hmSessionSetCookie(token, 3600).split(';')[0],
+        'x-hm-csrf': csrf,
+      },
     });
     assert.equal(allowed.statusCode, 200);
     assert.equal(allowed.json().success, true);
     assert.equal(bannedId, 'BANNED');
     assert.equal(JSON.stringify(allowed.json()).includes('birthDate'), false);
+    DatingSessionRepository.findById = originalSession;
+    DatingAccountRepository.findById = originalAccount;
   });
 });

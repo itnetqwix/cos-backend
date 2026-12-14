@@ -60,6 +60,7 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   DATABASE_URL: z.string().default(DEFAULT_NEON_DATABASE_URL),
   JWT_SECRET: z.string().default('super-secret-contestos-jwt-key-2026'),
+  DATING_JWT_SECRET: z.string().default('hippiemates-session-secret-2026'),
   LOG_LEVEL: z.string().default('info'),
   AWS_REGION: z.string().default(''),
   AWS_S3_BUCKET: z.string().default(''),
@@ -202,6 +203,17 @@ if (
 ) {
   console.error(
     'JWT_SECRET must be set to a deployment secret when NODE_ENV=production.',
+  );
+  process.exit(1);
+}
+
+if (
+  env.NODE_ENV === 'production' &&
+  (env.DATING_JWT_SECRET === 'hippiemates-session-secret-2026' ||
+    env.DATING_JWT_SECRET === env.JWT_SECRET)
+) {
+  console.error(
+    'DATING_JWT_SECRET must be a deployment secret distinct from JWT_SECRET when NODE_ENV=production.',
   );
   process.exit(1);
 }

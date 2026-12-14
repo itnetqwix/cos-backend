@@ -186,9 +186,11 @@ export class DatingSafetyService {
         id: report.reporterProfile.id,
         displayName: report.reporterProfile.displayName,
       },
-      reviewedBy: report.reviewedBy
-        ? { id: report.reviewedBy.id, name: report.reviewedBy.name }
-        : null,
+      reviewedBy: report.reviewedByAccount
+        ? { id: report.reviewedByAccount.id, name: report.reviewedByAccount.email }
+        : report.reviewedBy
+          ? { id: report.reviewedBy.id, name: report.reviewedBy.name }
+          : null,
       reported: {
         id: report.reportedProfile.id,
         displayName: report.reportedProfile.displayName,
@@ -247,7 +249,7 @@ export class DatingSafetyService {
     const updated = await DatingSafetyRepository.updateReport(report.id, {
       status,
       resolutionNotes: input.resolutionNotes?.trim() || report.resolutionNotes,
-      reviewedBy: { connect: { id: reviewerUserId } },
+      reviewedByAccount: { connect: { id: reviewerUserId } },
       reviewedAt: new Date(),
     });
     if (input.action === 'WARN' || input.action === 'SUSPEND' || input.action === 'BAN') {
