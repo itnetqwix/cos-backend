@@ -19,6 +19,13 @@ declare module 'fastify' {
 
   interface FastifyRequest {
     user: JWTPayload;
+    datingAccount?: {
+      id: string;
+      email: string;
+      role: 'MEMBER' | 'STAFF';
+      csrf: string;
+      sessionId: string;
+    };
   }
 }
 

@@ -10,6 +10,7 @@ export const CORS_ALLOWED_HEADERS = [
   'Authorization',
   'X-Requested-With',
   'X-Ripmates-Handoff',
+  'X-HM-CSRF',
   'x-potcasts-guest-session',
   'x-potcasts-host-session',
 ] as const;

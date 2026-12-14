@@ -34,7 +34,8 @@ export type DatingPreferencesWrite = {
 };
 
 export type DatingProfileWrite = {
-  userId: string;
+  /** DatingAccount id. Legacy User.id is not written. */
+  accountId: string;
   displayName: string;
   birthDate: Date | null;
   statedAge: number | null;
@@ -104,9 +105,10 @@ const preferenceFields = [
 ] as const;
 
 export class DatingProfileRepository {
-  static async findByUserId(userId: string): Promise<DatingProfileRecord | null> {
+  /** `accountId` is the Hippie Mates account. Legacy rows keyed only by userId are not returned. */
+  static async findByUserId(accountId: string): Promise<DatingProfileRecord | null> {
     return prisma.datingProfile.findUnique({
-      where: { userId },
+      where: { accountId },
       include: profileInclude,
     });
   }
@@ -121,7 +123,8 @@ export class DatingProfileRepository {
   static async create(data: DatingProfileWrite): Promise<DatingProfileRecord> {
     return prisma.datingProfile.create({
       data: {
-        userId: data.userId,
+        accountId: data.accountId,
+        userId: null,
         displayName: data.displayName,
         birthDate: data.birthDate,
         statedAge: data.statedAge,

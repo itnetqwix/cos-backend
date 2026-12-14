@@ -23,7 +23,7 @@ const verificationConfirmSchema = z
   .strict();
 
 export function datingActorId(request: FastifyRequest): string {
-  const id = request.user?.id;
+  const id = request.datingAccount?.id;
   if (!id) throw new UnauthorizedError('Unauthorized: Authentication required');
   return id;
 }

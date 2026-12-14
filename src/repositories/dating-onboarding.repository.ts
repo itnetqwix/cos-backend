@@ -7,8 +7,9 @@ import {
 import { prisma } from '../config/database.js';
 
 export class DatingOnboardingRepository {
-  static async findByUserId(userId: string): Promise<DatingOnboarding | null> {
-    return prisma.datingOnboarding.findUnique({ where: { userId } });
+  /** `accountId` is the Hippie Mates account. Legacy rows keyed only by userId are not returned. */
+  static async findByUserId(accountId: string): Promise<DatingOnboarding | null> {
+    return prisma.datingOnboarding.findUnique({ where: { accountId } });
   }
 
   static async findByPhone(phoneE164: string): Promise<DatingOnboarding | null> {
@@ -21,9 +22,14 @@ export class DatingOnboardingRepository {
     initial: { currentStep: string; answers: Prisma.InputJsonValue },
   ): Promise<DatingOnboarding> {
     return prisma.datingOnboarding.upsert({
-      where: { userId },
+      where: { accountId: userId },
       update: {},
-      create: { userId, currentStep: initial.currentStep, answers: initial.answers },
+      create: {
+        accountId: userId,
+        userId: null,
+        currentStep: initial.currentStep,
+        answers: initial.answers,
+      },
     });
   }
 
@@ -31,7 +37,7 @@ export class DatingOnboardingRepository {
     userId: string,
     data: Prisma.DatingOnboardingUpdateInput,
   ): Promise<DatingOnboarding> {
-    return prisma.datingOnboarding.update({ where: { userId }, data });
+    return prisma.datingOnboarding.update({ where: { accountId: userId }, data });
   }
 }
 

@@ -24,6 +24,7 @@ const reportInclude = {
     include: { photos: { orderBy: { sortOrder: 'asc' as const } } },
   },
   reviewedBy: { select: { id: true, name: true } },
+  reviewedByAccount: { select: { id: true, email: true } },
 } satisfies Prisma.DatingReportInclude;
 
 export type DatingReportRecord = Prisma.DatingReportGetPayload<{

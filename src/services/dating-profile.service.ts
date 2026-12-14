@@ -214,7 +214,7 @@ export function buildProfileWrite(
     longitudeFuzzy = fuzzy.longitudeFuzzy;
   }
   return {
-    userId,
+    accountId: userId,
     displayName,
     birthDate,
     statedAge,
