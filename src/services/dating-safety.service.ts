@@ -10,7 +10,7 @@ import {
   DatingNotificationRepository,
   DatingSafetyRepository,
 } from '../repositories/dating-safety.repository.js';
-import { ConflictError, NotFoundError, ValidationError } from '../utils/response.js';
+import { ConflictError, NotFoundError, UnauthorizedError, ValidationError } from '../utils/response.js';
 import { requireDatingProfile } from './dating-access.js';
 import { canonicalProfilePair } from './dating-match.service.js';
 import {
@@ -217,7 +217,7 @@ export class DatingSafetyService {
   }
 
   static async resolveReport(
-    reviewerUserId: string,
+    reviewer: { accountId?: string; userId?: string },
     reportId: string,
     input: {
       action?: 'DISMISS' | 'WARN' | 'SUSPEND' | 'BAN' | 'NOTE';
@@ -246,10 +246,15 @@ export class DatingSafetyService {
         DatingProfileStatus.PAUSED,
       );
     }
+    if (!reviewer.accountId && !reviewer.userId) {
+      throw new UnauthorizedError('Unauthorized: Authentication required');
+    }
     const updated = await DatingSafetyRepository.updateReport(report.id, {
       status,
       resolutionNotes: input.resolutionNotes?.trim() || report.resolutionNotes,
-      reviewedByAccount: { connect: { id: reviewerUserId } },
+      ...(reviewer.accountId
+        ? { reviewedByAccount: { connect: { id: reviewer.accountId } } }
+        : { reviewedBy: { connect: { id: reviewer.userId as string } } }),
       reviewedAt: new Date(),
     });
     if (input.action === 'WARN' || input.action === 'SUSPEND' || input.action === 'BAN') {

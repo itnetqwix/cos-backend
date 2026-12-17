@@ -11,7 +11,7 @@ import {
   DatingLivenessController,
   DatingOnboardingController,
 } from '../controllers/dating-onboarding.controller.js';
-import { authenticateDating, requireDatingStaff } from '../middleware/dating-auth.middleware.js';
+import { authenticateDating, authenticateDatingModerator } from '../middleware/dating-auth.middleware.js';
 import {
   authCredentialRateLimit,
   datingHandoffExchangeRateLimit,
@@ -97,7 +97,7 @@ export async function registerDatingRoutes(fastify: FastifyInstance): Promise<vo
   // onRequest array it is given. A shared array copies the photo-presign
   // limiter (10/hour, keyed by IP) onto every dating route.
   const member = () => [authenticateDating];
-  const admin = [authenticateDating, requireDatingStaff];
+  const admin = [authenticateDatingModerator];
 
   fastify.post(
     '/dating/auth/register',
