@@ -1,4 +1,4 @@
-import { DatingAccountStatus } from '@prisma/client';
+import { DatingAccountStatus, Role } from '@prisma/client';
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { HTTP_STATUS } from '../config/constants.js';
 import {
@@ -67,16 +67,28 @@ export async function authenticateDating(
   };
 }
 
-export async function requireDatingStaff(
+/**
+ * Existing staff cookie, or a Ripskis ADMIN bearer token.
+ * A creator or member JWT stays unauthorized. Member dating routes are unchanged.
+ */
+export async function authenticateDatingModerator(
   request: FastifyRequest,
   reply: FastifyReply,
 ): Promise<void> {
-  if (reply.sent) return;
-  if (request.datingAccount?.role !== 'STAFF') {
-    sendError(
-      reply,
-      'Forbidden: Hippie Mates staff authorization is required',
-      HTTP_STATUS.FORBIDDEN,
-    );
+  const claims = verifyDatingToken(readHmSessionCookie(request.headers.cookie) ?? '');
+  if (claims?.role === 'STAFF') {
+    await authenticateDating(request, reply);
+    return;
   }
+  const authorization = request.headers.authorization;
+  if (typeof authorization === 'string' && authorization.startsWith('Bearer ')) {
+    try {
+      await request.jwtVerify();
+    } catch {
+      sendError(reply, 'Unauthorized: Authentication required', HTTP_STATUS.UNAUTHORIZED);
+      return;
+    }
+    if (request.user?.role === Role.ADMIN) return;
+  }
+  sendError(reply, 'Unauthorized: Authentication required', HTTP_STATUS.UNAUTHORIZED);
 }

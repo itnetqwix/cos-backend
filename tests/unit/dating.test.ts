@@ -840,6 +840,19 @@ describe('420 dating backend', { concurrency: false }, () => {
     assert.equal(allowed.json().success, true);
     assert.equal(bannedId, 'BANNED');
     assert.equal(JSON.stringify(allowed.json()).includes('birthDate'), false);
+
+    const platformAdmin = app.jwt.sign({
+      id: ADMIN,
+      email: 'admin@ripskis.test',
+      role: Role.ADMIN,
+    });
+    const asPlatformAdmin = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/admin/dating/profiles/${PROFILE}/ban`,
+      headers: { authorization: `Bearer ${platformAdmin}` },
+    });
+    assert.equal(asPlatformAdmin.statusCode, 200);
+    assert.equal(asPlatformAdmin.json().success, true);
     DatingSessionRepository.findById = originalSession;
     DatingAccountRepository.findById = originalAccount;
   });

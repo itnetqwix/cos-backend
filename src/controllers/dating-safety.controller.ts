@@ -81,11 +81,10 @@ export class DatingSafetyController {
   static async adminResolve(request: FastifyRequest, reply: FastifyReply) {
     const { id } = datingIdParamSchema.parse(request.params);
     const body = datingReportResolveSchema.parse(request.body ?? {});
-    const data = await DatingSafetyService.resolveReport(
-      datingActorId(request),
-      id,
-      body,
-    );
+    const reviewer = request.datingAccount
+      ? { accountId: request.datingAccount.id }
+      : { userId: request.user?.id };
+    const data = await DatingSafetyService.resolveReport(reviewer, id, body);
     return sendSuccess(reply, data, 'Report updated', HTTP_STATUS.OK);
   }
 
