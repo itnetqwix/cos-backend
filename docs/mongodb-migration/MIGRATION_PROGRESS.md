@@ -8,17 +8,19 @@ Single source of truth. Status values only:
 
 | Prerequisite | Status |
 |---|---|
-| Working tree `migration/postgres-to-mongodb` at `f8b7800` | Ready |
+| Working tree `chore/postgres-to-mongodb` | Ready |
 | MongoDB Atlas `Ripskis` / `Cluster0` | Ready |
 | AWS CLI login | Ready |
 | EC2 read-only audit | Ready |
 | Atlas IP allowlist for EC2 `18.116.186.37/32` | Ready |
 | `ripskis_staging` database + 75 collections | Ready |
 | `ripskis_staging` non-unique `idx_*` indexes | Ready |
-| Unique / partial unique / collation indexes | Script ready: `scripts/mongodb-migration/01_create_indexes.ts`. Live apply blocked until `MONGODB_URI` is set locally. |
+| Connection verify | Ready — ping ok, replica set `atlas-huvxjm-shard-0`, transactions ok |
+| Unique / partial unique / collation indexes | Ready — 85/85 present via `listIndexes()`; 80 unique, 31 partial, 5 collation |
+| Duplicate-slug probe | Ready — duplicate rejected, probe docs cleaned up |
 | Neon `cos-backend` catalog audit | Blocked — quota exceeded |
 | `ripskis_production` | Not created |
 
 ## Modules
 
-All product modules remain `Audited` from Phase 1–2. Phase 4 drafts are written and awaiting any remaining review notes. Phase 6 backend implementation is not authorized.
+All product modules remain `Audited` from Phase 1–2. Phase 6 backend implementation is not authorized.

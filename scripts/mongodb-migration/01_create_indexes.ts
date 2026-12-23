@@ -12,12 +12,17 @@ function requireEnv(name: 'MONGODB_URI' | 'MONGODB_DB_NAME'): string {
 }
 
 function optionsFor(spec: IndexSpec): CreateIndexesOptions {
-  return {
+  const options: CreateIndexesOptions = {
     name: spec.name,
     unique: spec.unique === true,
-    partialFilterExpression: spec.partialFilterExpression,
-    collation: spec.collation,
   };
+  if (spec.partialFilterExpression) {
+    options.partialFilterExpression = spec.partialFilterExpression;
+  }
+  if (spec.collation) {
+    options.collation = spec.collation;
+  }
+  return options;
 }
 
 function sameKeys(a: Record<string, unknown>, b: Record<string, unknown>): boolean {

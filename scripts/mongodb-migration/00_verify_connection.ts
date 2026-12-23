@@ -24,7 +24,7 @@ async function main(): Promise<void> {
     let transactionOk = false;
     try {
       await session.withTransaction(async () => {
-        await db.command({ ping: 1 }, { session });
+        await db.collection('categories').findOne({}, { session });
       });
       transactionOk = true;
     } finally {
