@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import type { Db } from 'mongodb';
 import { JWTPayload } from './auth.js';
 
 declare module '@fastify/jwt' {
@@ -11,6 +12,7 @@ declare module '@fastify/jwt' {
 declare module 'fastify' {
   interface FastifyInstance {
     prisma: PrismaClient;
+    mongo: Db;
     authenticate: (
       request: import('fastify').FastifyRequest,
       reply: import('fastify').FastifyReply,

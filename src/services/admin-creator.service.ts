@@ -491,6 +491,9 @@ export class AdminCreatorService {
         accountStatus === AccountStatus.BLOCKED ? 'Creator blocked' : 'Creator unblocked',
       performedByUserId: actor.id,
     });
+    if (!updated) {
+      throw new NotFoundError('Creator not found');
+    }
     return {
       id: updated.id,
       accountStatus: updated.accountStatus,

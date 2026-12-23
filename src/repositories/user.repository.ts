@@ -1,50 +1,108 @@
-import { AccountStatus, Prisma, Role } from '@prisma/client';
-import { prisma } from '../config/database.js';
-import { releaseComedyLikesForDeletedUser } from './comedy-like.repository.js';
+import { randomUUID } from 'node:crypto';
+import { AccountStatus, Role, TesterStatus } from '@prisma/client';
+import type { Filter } from 'mongodb';
+import { CASE_INSENSITIVE_COLLATION, getMongoDb } from '../config/mongodb.js';
+import { ConflictError } from '../utils/response.js';
+import { isDuplicateKeyError, withApiId } from '../utils/mongo-id.js';
 
-const publicUserSelect = {
-  id: true,
-  email: true,
-  name: true,
-  role: true,
-  accountStatus: true,
-  testerStatus: true,
-  testerBio: true,
-  reviewApprovalEnabled: true,
-  avatarObjectKey: true,
-  createdAt: true,
-  updatedAt: true,
-} satisfies Prisma.UserSelect;
+type UserDoc = {
+  _id: string;
+  email: string;
+  passwordHash: string;
+  name: string;
+  role: Role;
+  accountStatus: AccountStatus;
+  testerStatus: TesterStatus;
+  testerBio: string | null;
+  reviewApprovalEnabled: boolean;
+  avatarObjectKey: string | null;
+  emailVerifiedAt: Date | null;
+  pledgeIntroSeenAt: Date | null;
+  pledgeIntroVersion: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+const publicProjection = {
+  email: 1,
+  name: 1,
+  role: 1,
+  accountStatus: 1,
+  testerStatus: 1,
+  testerBio: 1,
+  reviewApprovalEnabled: 1,
+  avatarObjectKey: 1,
+  createdAt: 1,
+  updatedAt: 1,
+} as const;
+
+async function users() {
+  return (await getMongoDb()).collection<UserDoc>('users');
+}
+
+function publicUser(doc: UserDoc) {
+  return withApiId({
+    _id: doc._id,
+    email: doc.email,
+    name: doc.name,
+    role: doc.role,
+    accountStatus: doc.accountStatus,
+    testerStatus: doc.testerStatus,
+    testerBio: doc.testerBio ?? null,
+    reviewApprovalEnabled: doc.reviewApprovalEnabled,
+    avatarObjectKey: doc.avatarObjectKey ?? null,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  });
+}
 
 export class UserRepository {
   static async markEmailVerified(userId: string) {
-    return prisma.user.update({
-      where: { id: userId },
-      data: { emailVerifiedAt: new Date() },
-    });
+    const result = await (
+      await users()
+    ).findOneAndUpdate(
+      { _id: userId },
+      { $set: { emailVerifiedAt: new Date(), updatedAt: new Date() } },
+      { returnDocument: 'after' },
+    );
+    return result ? withApiId(result) : null;
   }
 
   static async deleteById(userId: string) {
-    return prisma.$transaction(async (tx) => {
-      // Key-share lock so a concurrent comedy like cannot land and then
-      // disappear in the user-row cascade without a count adjustment.
-      await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${userId} FOR UPDATE`;
-      await releaseComedyLikesForDeletedUser(tx, userId);
-      return tx.user.delete({ where: { id: userId } });
-    });
+    const db = await getMongoDb();
+    const session = db.client.startSession();
+    try {
+      let deleted: UserDoc | null = null;
+      await session.withTransaction(async () => {
+        deleted = await db
+          .collection<UserDoc>('users')
+          .findOneAndDelete({ _id: userId }, { session });
+        await db
+          .collection('email_verification_tokens')
+          .deleteMany({ userId }, { session });
+        await db.collection('password_reset_tokens').deleteMany({ userId }, { session });
+        await db
+          .collection('creator_activity_logs')
+          .deleteMany({ creatorId: userId }, { session });
+      });
+      return deleted ? withApiId(deleted) : null;
+    } finally {
+      await session.endSession();
+    }
   }
 
   static async findByEmail(email: string) {
-    return prisma.user.findUnique({
-      where: { email },
-    });
+    const doc = await (
+      await users()
+    ).findOne({ email }, { collation: CASE_INSENSITIVE_COLLATION });
+    return doc ? withApiId(doc) : null;
   }
 
   static async findById(id: string) {
-    return prisma.user.findUnique({
-      where: { id },
-      select: publicUserSelect,
-    });
+    const doc = await (
+      await users()
+    ).findOne({ _id: id }, { projection: publicProjection });
+    return doc ? publicUser(doc as UserDoc) : null;
   }
 
   static async createCreator(data: {
@@ -52,16 +110,33 @@ export class UserRepository {
     passwordHash: string;
     name: string;
   }) {
-    return prisma.user.create({
-      data: {
-        email: data.email,
-        passwordHash: data.passwordHash,
-        name: data.name,
-        role: Role.CREATOR,
-        emailVerifiedAt: null,
-      },
-      select: publicUserSelect,
-    });
+    const now = new Date();
+    const doc: UserDoc = {
+      _id: randomUUID(),
+      email: data.email,
+      passwordHash: data.passwordHash,
+      name: data.name,
+      role: Role.CREATOR,
+      accountStatus: AccountStatus.ACTIVE,
+      testerStatus: TesterStatus.NOT_VERIFIED,
+      testerBio: null,
+      reviewApprovalEnabled: false,
+      avatarObjectKey: null,
+      emailVerifiedAt: null,
+      pledgeIntroSeenAt: null,
+      pledgeIntroVersion: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      await (await users()).insertOne(doc);
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        throw new ConflictError('User with this email already exists');
+      }
+      throw error;
+    }
+    return publicUser(doc);
   }
 
   static async findMany(params: {
@@ -70,124 +145,130 @@ export class UserRepository {
     role?: Role;
     search?: string;
   }) {
-    const where: Prisma.UserWhereInput = {};
-
-    if (params.role) {
-      where.role = params.role;
-    }
-
+    const where: Filter<UserDoc> = {};
+    if (params.role) where.role = params.role;
     if (params.search) {
-      where.OR = [
-        { name: { contains: params.search, mode: 'insensitive' } },
-        { email: { contains: params.search, mode: 'insensitive' } },
+      const escaped = params.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      where.$or = [
+        { name: { $regex: escaped, $options: 'i' } },
+        { email: { $regex: escaped, $options: 'i' } },
       ];
     }
 
-    const [users, totalCount] = await Promise.all([
-      prisma.user.findMany({
-        where,
-        skip: params.skip,
-        take: params.limit,
-        orderBy: { createdAt: 'desc' },
-        select: publicUserSelect,
-      }),
-      prisma.user.count({ where }),
+    const collection = await users();
+    const [docs, totalCount] = await Promise.all([
+      collection
+        .find(where, { projection: publicProjection })
+        .sort({ createdAt: -1 })
+        .skip(params.skip)
+        .limit(params.limit)
+        .toArray(),
+      collection.countDocuments(where),
     ]);
 
-    return { users, totalCount };
+    return { users: docs.map((doc) => publicUser(doc as UserDoc)), totalCount };
   }
 
   static async listCreators() {
-    const where: Prisma.UserWhereInput = { role: Role.CREATOR };
-    const [users, totalCreators] = await Promise.all([
-      prisma.user.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        select: {
-          ...publicUserSelect,
-          _count: { select: { submissions: true } },
-        },
-      }),
-      prisma.user.count({ where }),
+    const db = await getMongoDb();
+    const where = { role: Role.CREATOR };
+    const [docs, totalCreators] = await Promise.all([
+      db
+        .collection<UserDoc>('users')
+        .find(where, { projection: publicProjection })
+        .sort({ createdAt: -1 })
+        .toArray(),
+      db.collection('users').countDocuments(where),
     ]);
-    return { users, totalCreators };
+
+    const usersWithCounts = await Promise.all(
+      docs.map(async (doc) => ({
+        ...publicUser(doc as UserDoc),
+        _count: {
+          submissions: await db.collection('submissions').countDocuments({
+            creatorId: doc._id,
+          }),
+        },
+      })),
+    );
+    return { users: usersWithCounts, totalCreators };
   }
 
   static async findCreatorById(id: string) {
-    return prisma.user.findFirst({
-      where: { id, role: Role.CREATOR },
-      select: publicUserSelect,
-    });
+    const doc = await (
+      await users()
+    ).findOne({ _id: id, role: Role.CREATOR }, { projection: publicProjection });
+    return doc ? publicUser(doc as UserDoc) : null;
   }
 
-  /**
-   * Live account gate for creator routes.
-   * JWT claims do not include accountStatus, so a block applies immediately.
-   */
   static async findAccountGate(id: string) {
-    return prisma.user.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        role: true,
-        accountStatus: true,
-      },
-    });
+    const doc = await (
+      await users()
+    ).findOne({ _id: id }, { projection: { role: 1, accountStatus: 1 } });
+    return doc ? { id: doc._id, role: doc.role, accountStatus: doc.accountStatus } : null;
   }
 
-  /** Tester and review-approver flags. Not part of the public user payload. */
   static async findReviewCapability(id: string) {
-    return prisma.user.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        role: true,
-        accountStatus: true,
-        testerStatus: true,
-        reviewApprovalEnabled: true,
+    const doc = await (
+      await users()
+    ).findOne(
+      { _id: id },
+      {
+        projection: {
+          role: 1,
+          accountStatus: 1,
+          testerStatus: 1,
+          reviewApprovalEnabled: 1,
+        },
       },
-    });
+    );
+    return doc
+      ? {
+          id: doc._id,
+          role: doc.role,
+          accountStatus: doc.accountStatus,
+          testerStatus: doc.testerStatus,
+          reviewApprovalEnabled: doc.reviewApprovalEnabled,
+        }
+      : null;
   }
 
   static async updateAccountStatus(id: string, accountStatus: AccountStatus) {
-    return prisma.user.update({
-      where: { id },
-      data: { accountStatus },
-      select: publicUserSelect,
-    });
+    const doc = await (
+      await users()
+    ).findOneAndUpdate(
+      { _id: id },
+      { $set: { accountStatus, updatedAt: new Date() } },
+      { returnDocument: 'after', projection: publicProjection },
+    );
+    return doc ? publicUser(doc as UserDoc) : null;
   }
 
-  /**
-   * Updates only the authenticated user's own row.
-   * Callers must pass the JWT user id, never a client-supplied user id.
-   */
   static async updateOwnProfile(
     id: string,
     data: { name?: string; avatarObjectKey?: string | null },
   ) {
-    return prisma.user.update({
-      where: { id },
-      data,
-      select: publicUserSelect,
-    });
+    const doc = await (
+      await users()
+    ).findOneAndUpdate(
+      { _id: id },
+      { $set: { ...data, updatedAt: new Date() } },
+      { returnDocument: 'after', projection: publicProjection },
+    );
+    return doc ? publicUser(doc as UserDoc) : null;
   }
 
-  /**
-   * Safe preference retrieval for user intro and onboarding tracking.
-   * Uses DB column when available, with in-memory resilient fallback.
-   */
   static async getUserPreferences(id: string): Promise<{
     pledgeIntroSeenAt: Date | null;
     pledgeIntroVersion: string | null;
   }> {
     try {
-      const user = await prisma.user.findUnique({
-        where: { id },
-        select: {
-          pledgeIntroSeenAt: true,
-          pledgeIntroVersion: true,
-        },
-      });
+      const user = await (
+        await users()
+      ).findOne(
+        { _id: id },
+        { projection: { pledgeIntroSeenAt: 1, pledgeIntroVersion: 1 } },
+      );
       if (user) {
         const mem = inMemoryUserPreferences.get(id);
         return {
@@ -196,7 +277,7 @@ export class UserRepository {
         };
       }
     } catch {
-      // In pre-migrated or disconnected environments, fallback safely
+      // Keep the existing in-memory fallback if Mongo is unavailable.
     }
     return (
       inMemoryUserPreferences.get(id) ?? {
@@ -206,15 +287,15 @@ export class UserRepository {
     );
   }
 
-  /**
-   * Safe preference update for user intro and onboarding tracking.
-   */
   static async updatePassword(userId: string, passwordHash: string) {
-    return prisma.user.update({
-      where: { id: userId },
-      data: { passwordHash },
-      select: publicUserSelect,
-    });
+    const doc = await (
+      await users()
+    ).findOneAndUpdate(
+      { _id: userId },
+      { $set: { passwordHash, updatedAt: new Date() } },
+      { returnDocument: 'after', projection: publicProjection },
+    );
+    return doc ? publicUser(doc as UserDoc) : null;
   }
 
   static async updateUserPreferences(
@@ -241,27 +322,32 @@ export class UserRepository {
     inMemoryUserPreferences.set(id, next);
 
     try {
-      const updated = await prisma.user.update({
-        where: { id },
-        data: {
-          ...(data.pledgeIntroSeenAt !== undefined
-            ? { pledgeIntroSeenAt: data.pledgeIntroSeenAt }
-            : {}),
-          ...(data.pledgeIntroVersion !== undefined
-            ? { pledgeIntroVersion: data.pledgeIntroVersion }
-            : {}),
+      const updated = await (
+        await users()
+      ).findOneAndUpdate(
+        { _id: id },
+        {
+          $set: {
+            ...(data.pledgeIntroSeenAt !== undefined
+              ? { pledgeIntroSeenAt: data.pledgeIntroSeenAt }
+              : {}),
+            ...(data.pledgeIntroVersion !== undefined
+              ? { pledgeIntroVersion: data.pledgeIntroVersion }
+              : {}),
+            updatedAt: new Date(),
+          },
         },
-        select: {
-          pledgeIntroSeenAt: true,
-          pledgeIntroVersion: true,
+        {
+          returnDocument: 'after',
+          projection: { pledgeIntroSeenAt: 1, pledgeIntroVersion: 1 },
         },
-      });
+      );
+      if (!updated) return next;
       return {
-        pledgeIntroSeenAt: updated.pledgeIntroSeenAt,
-        pledgeIntroVersion: updated.pledgeIntroVersion,
+        pledgeIntroSeenAt: updated.pledgeIntroSeenAt ?? null,
+        pledgeIntroVersion: updated.pledgeIntroVersion ?? null,
       };
     } catch {
-      // Column migration pending or DB write deferred: return memory-persisted preference
       return next;
     }
   }

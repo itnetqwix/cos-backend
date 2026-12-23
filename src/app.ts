@@ -5,6 +5,7 @@ import { corsPlugin } from './plugins/cors.js';
 import { helmetPlugin } from './plugins/helmet.js';
 import { jwtPlugin } from './plugins/jwt.js';
 import { prismaPlugin } from './plugins/prisma.js';
+import { mongodbPlugin } from './plugins/mongodb.js';
 import { swaggerPlugin } from './plugins/swagger.js';
 import { globalErrorHandler } from './middleware/error.middleware.js';
 import { routes } from './routes/index.js';
@@ -57,6 +58,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(corsPlugin);
   await app.register(helmetPlugin);
   await app.register(prismaPlugin);
+  await app.register(mongodbPlugin);
   await app.register(jwtPlugin);
   await app.register(swaggerPlugin);
 

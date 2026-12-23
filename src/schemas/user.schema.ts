@@ -133,7 +133,7 @@ export const healthSwaggerSchema: FastifySchema = {
   tags: ['System'],
   summary: 'Service operational health check',
   description:
-    'Returns process health after SELECT 1. Does not include database credentials.',
+    'Returns process health after a MongoDB ping. Does not include database credentials.',
   response: {
     200: {
       description: 'API and database are reachable',

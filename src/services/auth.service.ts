@@ -171,6 +171,9 @@ export class AuthService {
     }
 
     const updated = await UserRepository.updateOwnProfile(userId, data);
+    if (!updated) {
+      throw new NotFoundError('User profile not found');
+    }
     return toPublicUser(updated);
   }
 

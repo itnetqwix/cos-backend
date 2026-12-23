@@ -16,6 +16,7 @@ describe('Unit Tests: Plugin registration (M01-P01-T03)', () => {
       'corsPlugin',
       'helmetPlugin',
       'prismaPlugin',
+      'mongodbPlugin',
       'jwtPlugin',
       'swaggerPlugin',
       'routes',

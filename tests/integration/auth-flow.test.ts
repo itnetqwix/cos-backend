@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { FastifyInstance } from 'fastify';
 import { Role } from '@prisma/client';
 import { buildApp } from '../../src/app.js';
-import { prisma } from '../../src/config/database.js';
+import { getMongoDb } from '../../src/config/mongodb.js';
 import { EmailService } from '../../src/services/email/email.service.js';
 import { SendEmailOptions, SendEmailResult } from '../../src/services/email/email-provider.interface.js';
 import { JWTPayload } from '../../src/types/auth.js';
@@ -33,13 +33,23 @@ describe('M02-P03 auth flow integration (persisted Prisma, no repository mocks)'
     process.env.JWT_SECRET = 'test-secret-key-1234567890-cos-auth';
     app = await buildApp();
     await app.ready();
-    await prisma.$queryRawUnsafe('SELECT 1');
+    await (await getMongoDb()).command({ ping: 1 });
   });
 
   after(async () => {
     EmailService.setProvider(null);
     if (createdUserIds.length > 0) {
-      await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } });
+      const db = await getMongoDb();
+      await db.collection('users').deleteMany({ _id: { $in: createdUserIds } });
+      await db.collection('email_verification_tokens').deleteMany({
+        userId: { $in: createdUserIds },
+      });
+      await db.collection('password_reset_tokens').deleteMany({
+        userId: { $in: createdUserIds },
+      });
+      await db.collection('creator_activity_logs').deleteMany({
+        creatorId: { $in: createdUserIds },
+      });
     }
     await app.close();
   });
@@ -77,20 +87,15 @@ describe('M02-P03 auth flow integration (persisted Prisma, no repository mocks)'
       assertNoPasswordHash(registerBody);
       assert.equal(sent.length, 1);
 
-      const persisted = await prisma.user.findUnique({
-        where: { email },
-        select: {
-          id: true,
-          email: true,
-          name: true,
-          role: true,
-          passwordHash: true,
-        },
-      });
+      const persisted = await (await getMongoDb()).collection('users').findOne(
+        { email },
+        { projection: { email: 1, name: 1, role: 1, passwordHash: 1 } },
+      );
       assert.ok(persisted);
       assert.equal(persisted.role, Role.CREATOR);
-      assert.ok(persisted.passwordHash.startsWith('$2'));
+      assert.ok(String(persisted.passwordHash).startsWith('$2'));
       assert.notEqual(persisted.passwordHash, password);
+      const persistedId = String(persisted._id);
 
       const wrongPasswordRes = await app.inject({
         method: 'POST',
@@ -103,7 +108,7 @@ describe('M02-P03 auth flow integration (persisted Prisma, no repository mocks)'
       assert.equal(wrongPasswordBody.success, false);
       assert.equal(wrongPasswordBody.message, 'Invalid email or password');
       assert.equal(wrongPasswordBody.data, null);
-      createdUserIds.push(persisted.id);
+      createdUserIds.push(persistedId);
 
       const unverifiedLogin = await app.inject({
         method: 'POST',
@@ -134,7 +139,7 @@ describe('M02-P03 auth flow integration (persisted Prisma, no repository mocks)'
       assert.equal(loginBody.success, true);
       assert.equal(loginBody.message, 'Login successful');
       assert.equal(loginBody.errors, null);
-      assert.equal(loginBody.data.user.id, persisted.id);
+      assert.equal(loginBody.data.user.id, persistedId);
       assert.equal(loginBody.data.user.email, email);
       assert.equal(loginBody.data.user.role, Role.CREATOR);
       assert.equal(typeof loginBody.data.token, 'string');
@@ -142,7 +147,7 @@ describe('M02-P03 auth flow integration (persisted Prisma, no repository mocks)'
       assertNoPasswordHash(loginBody);
 
       const loginClaims = app.jwt.verify<JWTPayload>(loginBody.data.token);
-      assert.equal(loginClaims.id, persisted.id);
+      assert.equal(loginClaims.id, persistedId);
       assert.equal(loginClaims.email, email);
       assert.equal(loginClaims.role, Role.CREATOR);
       assert.equal('organizationId' in loginClaims, false);
@@ -168,7 +173,7 @@ describe('M02-P03 auth flow integration (persisted Prisma, no repository mocks)'
       assert.equal(meBody.success, true);
       assert.equal(meBody.message, 'User profile retrieved successfully');
       assert.equal(meBody.errors, null);
-      assert.equal(meBody.data.id, persisted.id);
+      assert.equal(meBody.data.id, persistedId);
       assert.equal(meBody.data.email, email);
       assert.equal(meBody.data.name, name);
       assert.equal(meBody.data.role, Role.CREATOR);

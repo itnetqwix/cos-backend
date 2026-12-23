@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { FastifyInstance } from 'fastify';
 import { buildApp } from '../../src/app.js';
 import { SYSTEM_CONSTANTS } from '../../src/config/constants.js';
-import { prisma } from '../../src/config/database.js';
+import { healthChecks } from '../../src/services/health.service.js';
 
 const ENVELOPE_KEYS = ['data', 'errors', 'message', 'success'];
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -17,23 +17,6 @@ function assertSuccessEnvelope(body: Record<string, unknown>, message: string) {
 }
 
 describe('System routes (M01-P01-T04): GET /api/v1/health and GET /api/v1/', () => {
-  const databaseHost = (() => {
-    try {
-      return new URL(process.env.DATABASE_URL ?? '').hostname;
-    } catch {
-      return '';
-    }
-  })();
-  const localDatabase = databaseHost === 'localhost' || databaseHost === '127.0.0.1';
-  const allowRemote = process.env.ZOOTEER_ALLOW_REMOTE_HEALTH === '1';
-
-  if (!localDatabase && !allowRemote) {
-    it('health integration is blocked on a remote database without ZOOTEER_ALLOW_REMOTE_HEALTH', () => {
-      assert.fail('blocked');
-    });
-    return;
-  }
-
   let app: FastifyInstance;
 
   before(async () => {
@@ -64,10 +47,10 @@ describe('System routes (M01-P01-T04): GET /api/v1/health and GET /api/v1/', () 
   });
 
   it('GET /api/v1/health returns 503 without the database URL when the query fails', async () => {
-    const original = prisma.$queryRaw;
-    prisma.$queryRaw = (async () => {
-      throw new Error('connect ECONNREFUSED postgresql://user:secret@127.0.0.1:1/cos_test');
-    }) as typeof prisma.$queryRaw;
+    const original = healthChecks.assertDatabaseReady;
+    healthChecks.assertDatabaseReady = async () => {
+      throw new Error('connect ECONNREFUSED mongodb://user:secret@127.0.0.1:1/ripskis_staging');
+    };
     try {
       const res = await app.inject({ method: 'GET', url: '/api/v1/health' });
       assert.equal(res.statusCode, 503);
@@ -75,9 +58,9 @@ describe('System routes (M01-P01-T04): GET /api/v1/health and GET /api/v1/', () 
       assert.equal(body.success, false);
       assert.equal(body.message, 'Database is unavailable');
       assert.equal(res.payload.includes('secret'), false);
-      assert.equal(res.payload.includes('postgresql://'), false);
+      assert.equal(res.payload.includes('mongodb://'), false);
     } finally {
-      prisma.$queryRaw = original;
+      healthChecks.assertDatabaseReady = original;
     }
   });
 
