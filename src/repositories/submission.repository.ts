@@ -1,115 +1,75 @@
-import { ContestStatus, Prisma, SubmissionStatus, VideoDomain } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { randomUUID } from 'node:crypto';
+import { ContestStatus, SubmissionStatus, VideoDomain } from '@prisma/client';
+import type { ClientSession, Filter } from 'mongodb';
+import { CASE_INSENSITIVE_COLLATION, getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
 import { ConflictError, NotFoundError } from '../utils/response.js';
+import { isDuplicateKeyError, withApiId } from '../utils/mongo-id.js';
 
-const submissionInclude = {
+type SubmissionDoc = {
+  _id: string;
+  domain: VideoDomain;
+  contestId: string;
+  creatorId: string;
+  title: string;
+  description: string | null;
+  videoUrl: string;
+  objectKey: string;
+  thumbnailUrl: string | null;
+  durationSeconds: number;
+  status: SubmissionStatus;
+  rejectionReason: string | null;
+  moderatedById: string | null;
+  moderatedAt: Date | null;
+  tags: string[];
+  communityScore: number;
+  totalVotes: number;
+  deletedAt: Date | null;
+  deletedById: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  categoryId: string | null;
+  otherCategoryLabel: string | null;
+};
+
+export type SubmissionRecord = Omit<SubmissionDoc, '_id'> & {
+  id: string;
   contest: {
-    select: {
-      id: true,
-      title: true,
-      status: true,
-      seriesSlug: true,
-      cycleMonth: true,
-      category: {
-        select: {
-          id: true,
-          name: true,
-          slug: true,
-        },
-      },
-    },
-  },
-  deletedBy: {
-    select: {
-      id: true,
-      name: true,
-    },
-  },
-  videoCategory: {
-    select: {
-      id: true,
-      name: true,
-      slug: true,
-      isActive: true,
-    },
-  },
-} satisfies Prisma.SubmissionInclude;
+    id: string;
+    title: string;
+    status: ContestStatus;
+    seriesSlug: string | null;
+    cycleMonth: string | null;
+    category: { id: string; name: string; slug: string } | null;
+  };
+  deletedBy: { id: string; name: string } | null;
+  videoCategory: { id: string; name: string; slug: string; isActive: boolean } | null;
+};
 
-/** Rows a creator or the public can still see. Admins pass includeDeleted. */
-const notDeleted = { deletedAt: null } satisfies Prisma.SubmissionWhereInput;
+export type ModerationQueueRecord = SubmissionRecord & {
+  creator: { id: string; name: string };
+};
 
-export type SubmissionRecord = Prisma.SubmissionGetPayload<{
-  include: typeof submissionInclude;
-}>;
-
-const queueInclude = {
-  ...submissionInclude,
-  creator: {
-    select: {
-      id: true,
-      name: true,
-    },
-  },
-} satisfies Prisma.SubmissionInclude;
-
-export type ModerationQueueRecord = Prisma.SubmissionGetPayload<{
-  include: typeof queueInclude;
-}>;
-
-const judgingInclude = {
-  creator: {
-    select: {
-      id: true,
-      name: true,
-      avatarObjectKey: true,
-    },
-  },
+export type JudgingQueueRecord = Omit<SubmissionDoc, '_id'> & {
+  id: string;
+  creator: { id: string; name: string; avatarObjectKey: string | null };
   contest: {
-    select: {
-      id: true,
-      status: true,
-      category: {
-        select: {
-          id: true,
-          name: true,
-          slug: true,
-        },
-      },
-    },
-  },
-} satisfies Prisma.SubmissionInclude;
+    id: string;
+    status: ContestStatus;
+    category: { id: string; name: string; slug: string } | null;
+  };
+};
 
-export type JudgingQueueRecord = Prisma.SubmissionGetPayload<{
-  include: typeof judgingInclude;
-}>;
-
-const leaderboardInclude = {
-  creator: {
-    select: {
-      id: true,
-      name: true,
-      avatarObjectKey: true,
-    },
-  },
+export type LeaderboardRecord = Omit<SubmissionDoc, '_id'> & {
+  id: string;
+  creator: { id: string; name: string; avatarObjectKey: string | null };
   contest: {
-    select: {
-      id: true,
-      title: true,
-      status: true,
-      category: {
-        select: {
-          id: true,
-          name: true,
-          slug: true,
-        },
-      },
-    },
-  },
-} satisfies Prisma.SubmissionInclude;
-
-export type LeaderboardRecord = Prisma.SubmissionGetPayload<{
-  include: typeof leaderboardInclude;
-}>;
+    id: string;
+    title: string;
+    status: ContestStatus;
+    category: { id: string; name: string; slug: string } | null;
+  };
+};
 
 export interface CreateSubmissionData {
   contestId: string;
@@ -126,11 +86,146 @@ export interface CreateSubmissionData {
   domain?: VideoDomain;
 }
 
-/**
- * Submission persistence (M06-P03-T01).
- * Moderation status writes go through applyDecision (M07).
- * Community score writes go through RatingRepository (M08).
- */
+/** Rows a creator or the public can still see. Admins pass includeDeleted. */
+const notDeleted = { deletedAt: null };
+
+async function submissions() {
+  return (await getMongoDb()).collection<SubmissionDoc>('submissions');
+}
+
+async function categorySummary(id: string | null) {
+  if (!id) return null;
+  const row = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('categories')
+    .findOne({ _id: id });
+  if (!row) return null;
+  return {
+    id: String(row._id),
+    name: String(row.name),
+    slug: String(row.slug),
+    isActive: Boolean(row.isActive),
+  };
+}
+
+async function contestSummary(contestId: string) {
+  const contest = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('contests')
+    .findOne({ _id: contestId });
+  if (!contest) {
+    return {
+      id: contestId,
+      title: '',
+      status: ContestStatus.DRAFT,
+      seriesSlug: null,
+      cycleMonth: null,
+      category: null,
+    };
+  }
+  const category = await categorySummary((contest.categoryId as string | null) ?? null);
+  return {
+    id: String(contest._id),
+    title: String(contest.title),
+    status: contest.status as ContestStatus,
+    seriesSlug: (contest.seriesSlug as string | null) ?? null,
+    cycleMonth: (contest.cycleMonth as string | null) ?? null,
+    category: category
+      ? { id: category.id, name: category.name, slug: category.slug }
+      : null,
+  };
+}
+
+async function userSummary(id: string | null) {
+  if (!id) return null;
+  const row = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('users')
+    .findOne({ _id: id }, { projection: { name: 1, avatarObjectKey: 1 } });
+  if (!row) return null;
+  return {
+    id: String(row._id),
+    name: String(row.name),
+    avatarObjectKey: (row.avatarObjectKey as string | null) ?? null,
+  };
+}
+
+async function toRecord(doc: SubmissionDoc): Promise<SubmissionRecord> {
+  const [contest, deletedBy, videoCategory] = await Promise.all([
+    contestSummary(doc.contestId),
+    userSummary(doc.deletedById),
+    categorySummary(doc.categoryId),
+  ]);
+  return {
+    ...withApiId(doc),
+    contest,
+    deletedBy: deletedBy ? { id: deletedBy.id, name: deletedBy.name } : null,
+    videoCategory,
+  };
+}
+
+function newDoc(
+  data: CreateSubmissionData,
+  extras?: Partial<SubmissionDoc>,
+): SubmissionDoc {
+  const now = new Date();
+  return {
+    _id: randomUUID(),
+    domain: data.domain ?? VideoDomain.REGULAR,
+    contestId: data.contestId,
+    creatorId: data.creatorId,
+    title: data.title,
+    description: data.description,
+    videoUrl: data.videoUrl,
+    objectKey: data.objectKey,
+    thumbnailUrl: data.thumbnailUrl,
+    durationSeconds: data.durationSeconds,
+    status: SubmissionStatus.PENDING_REVIEW,
+    rejectionReason: null,
+    moderatedById: null,
+    moderatedAt: null,
+    tags: data.tags,
+    communityScore: 0,
+    totalVotes: 0,
+    deletedAt: null,
+    deletedById: null,
+    createdAt: now,
+    updatedAt: now,
+    categoryId: data.categoryId ?? null,
+    otherCategoryLabel: data.otherCategoryLabel ?? null,
+    ...extras,
+  };
+}
+
+async function withCreatorLock<T>(
+  contestId: string,
+  creatorId: string,
+  fn: (session: ClientSession) => Promise<T>,
+): Promise<T> {
+  const db = await getMongoDb();
+  const session = db.client.startSession();
+  const lockId = `${contestId}:${creatorId}`;
+  try {
+    let result!: T;
+    await session.withTransaction(async () => {
+      await db
+        .collection<{ _id: string; updatedAt: Date }>('submission_locks')
+        .findOneAndUpdate(
+          { _id: lockId },
+          { $set: { updatedAt: new Date() } },
+          { upsert: true, session },
+        );
+      result = await fn(session);
+    });
+    return result;
+  } finally {
+    await session.endSession();
+  }
+}
+
 export class SubmissionRepository {
   static async create(
     data: CreateSubmissionData,
@@ -140,272 +235,265 @@ export class SubmissionRepository {
       data.domain ?? (options?.onePledgeEntry ? VideoDomain.PLEDGE : VideoDomain.REGULAR);
 
     if (options?.replacesSubmissionId) {
-      return prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${data.contestId}:${data.creatorId}`}))`;
-        const oldSubmission = await tx.submission.findFirst({
-          where: {
-            id: options.replacesSubmissionId,
+      return withCreatorLock(data.contestId, data.creatorId, async (session) => {
+        const oldSubmission = await (
+          await submissions()
+        ).findOne(
+          {
+            _id: options.replacesSubmissionId,
             contestId: data.contestId,
             creatorId: data.creatorId,
             deletedAt: null,
           },
-        });
-        if (!oldSubmission) {
-          throw new NotFoundError('Submission to replace not found');
-        }
-        const newSubmission = await tx.submission.create({
-          data: {
-            contestId: data.contestId,
-            creatorId: data.creatorId,
-            domain: data.domain ?? oldSubmission.domain,
-            title: data.title,
-            description: data.description,
-            videoUrl: data.videoUrl,
-            objectKey: data.objectKey,
-            thumbnailUrl: data.thumbnailUrl,
-            durationSeconds: data.durationSeconds,
-            tags: [...data.tags, 'replacement', `replaces:${oldSubmission.id}`],
-            categoryId: data.categoryId ?? null,
-            otherCategoryLabel: data.otherCategoryLabel ?? null,
-            status: SubmissionStatus.PENDING_REVIEW,
-            communityScore: 0,
-            totalVotes: 0,
-          },
-          include: submissionInclude,
-        });
-        const oldTags = Array.isArray(oldSubmission.tags) ? oldSubmission.tags : [];
-        const updatedOldTags = Array.from(
-          new Set([...oldTags, 'replaced', `replaced_by:${newSubmission.id}`]),
+          { session },
         );
-        await tx.submission.update({
-          where: { id: oldSubmission.id },
-          data: {
-            deletedAt: new Date(),
-            deletedById: data.creatorId,
-            rejectionReason: `REPLACED_BY:${newSubmission.id}`,
-            tags: updatedOldTags,
-          },
+        if (!oldSubmission) throw new NotFoundError('Submission to replace not found');
+        const created = newDoc(data, {
+          domain: data.domain ?? oldSubmission.domain,
+          tags: [...data.tags, 'replacement', `replaces:${oldSubmission._id}`],
         });
-        return newSubmission;
+        try {
+          await (await submissions()).insertOne(created, { session });
+        } catch (error) {
+          if (isDuplicateKeyError(error))
+            throw new ConflictError('Submission already exists');
+          throw error;
+        }
+        const oldTags = Array.isArray(oldSubmission.tags) ? oldSubmission.tags : [];
+        await (
+          await submissions()
+        ).updateOne(
+          { _id: oldSubmission._id },
+          {
+            $set: {
+              deletedAt: new Date(),
+              deletedById: data.creatorId,
+              rejectionReason: `REPLACED_BY:${created._id}`,
+              tags: Array.from(
+                new Set([...oldTags, 'replaced', `replaced_by:${created._id}`]),
+              ),
+              updatedAt: new Date(),
+            },
+          },
+          { session },
+        );
+        return toRecord(created);
       });
     }
 
     if (options?.onePledgeEntry) {
-      return prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${data.contestId}:${data.creatorId}`}))`;
-        const existing = await tx.submission.findFirst({
-          where: {
+      return withCreatorLock(data.contestId, data.creatorId, async (session) => {
+        const existing = await (
+          await submissions()
+        ).findOne(
+          {
             contestId: data.contestId,
             creatorId: data.creatorId,
             deletedAt: null,
           },
-          select: { id: true },
-        });
+          { session },
+        );
         if (existing) {
           throw new ConflictError('You already submitted a Pledge entry for this month');
         }
-        return tx.submission.create({
-          data: {
-            contestId: data.contestId,
-            creatorId: data.creatorId,
-            domain: VideoDomain.PLEDGE,
-            title: data.title,
-            description: data.description,
-            videoUrl: data.videoUrl,
-            objectKey: data.objectKey,
-            thumbnailUrl: data.thumbnailUrl,
-            durationSeconds: data.durationSeconds,
-            tags: data.tags,
-            categoryId: data.categoryId ?? null,
-            otherCategoryLabel: data.otherCategoryLabel ?? null,
-            status: SubmissionStatus.PENDING_REVIEW,
-            communityScore: 0,
-            totalVotes: 0,
-          },
-          include: submissionInclude,
-        });
+        const created = newDoc(data, { domain: VideoDomain.PLEDGE });
+        await (await submissions()).insertOne(created, { session });
+        return toRecord(created);
       });
     }
-    return prisma.submission.create({
-      data: {
-        contestId: data.contestId,
-        creatorId: data.creatorId,
-        domain: submissionDomain,
-        title: data.title,
-        description: data.description,
-        videoUrl: data.videoUrl,
-        objectKey: data.objectKey,
-        thumbnailUrl: data.thumbnailUrl,
-        durationSeconds: data.durationSeconds,
-        tags: data.tags,
-        categoryId: data.categoryId ?? null,
-        otherCategoryLabel: data.otherCategoryLabel ?? null,
-        status: SubmissionStatus.PENDING_REVIEW,
-        communityScore: 0,
-        totalVotes: 0,
-      },
-      include: submissionInclude,
-    });
+
+    const created = newDoc(data, { domain: submissionDomain });
+    try {
+      await (await submissions()).insertOne(created);
+    } catch (error) {
+      if (isDuplicateKeyError(error))
+        throw new ConflictError('Submission already exists');
+      throw error;
+    }
+    return toRecord(created);
   }
 
-  /**
-   * Removes one submission row.
-   * Prisma cascades ratings and comments.
-   * Audit logs keep their rows and set submissionId to null.
-   * The creator account, contest, and other submissions are not deleted.
-   * This method does not delete the S3 object. Physical media cleanup is
-   * not part of the storage port.
-   */
   static async deleteById(id: string): Promise<void> {
-    await prisma.submission.delete({ where: { id } });
+    const db = await getMongoDb();
+    const session = db.client.startSession();
+    try {
+      await session.withTransaction(async () => {
+        await db
+          .collection<MongoDoc>('ratings')
+          .deleteMany({ submissionId: id }, { session });
+        await db
+          .collection<MongoDoc>('comments')
+          .deleteMany({ submissionId: id }, { session });
+        await db
+          .collection<MongoDoc>('audit_logs')
+          .updateMany(
+            { submissionId: id },
+            { $set: { submissionId: null } },
+            { session },
+          );
+        await db.collection<MongoDoc>('submissions').deleteOne({ _id: id }, { session });
+      });
+    } finally {
+      await session.endSession();
+    }
   }
 
-  /**
-   * Marks one owned submission deleted. Ratings and the S3 object stay.
-   * Returns null when the row is missing, owned by someone else, or already deleted.
-   */
   static async softDeleteOwned(
     id: string,
     creatorId: string,
   ): Promise<SubmissionRecord | null> {
-    const updated = await prisma.submission.updateMany({
-      where: { id, creatorId, deletedAt: null },
-      data: { deletedAt: new Date(), deletedById: creatorId },
-    });
-    if (updated.count === 0) return null;
+    const updated = await (
+      await submissions()
+    ).updateMany(
+      { _id: id, creatorId, ...notDeleted },
+      { $set: { deletedAt: new Date(), deletedById: creatorId, updatedAt: new Date() } },
+    );
+    if (updated.matchedCount === 0) return null;
     return this.findById(id);
   }
 
   static async findTitlesByIds(ids: string[]) {
     if (ids.length === 0) return [];
-    return prisma.submission.findMany({
-      where: { id: { in: ids } },
-      select: { id: true, title: true },
-    });
+    const docs = await (
+      await submissions()
+    )
+      .find({ _id: { $in: ids } }, { projection: { title: 1 } })
+      .toArray();
+    return docs.map((doc) => ({ id: doc._id, title: doc.title }));
   }
 
   static async findById(id: string): Promise<SubmissionRecord | null> {
-    return prisma.submission.findUnique({
-      where: { id },
-      include: submissionInclude,
-    });
+    const doc = await (await submissions()).findOne({ _id: id });
+    return doc ? toRecord(doc) : null;
   }
 
   static async findActiveByCreatorContest(
     creatorId: string,
     contestId: string,
   ): Promise<SubmissionRecord | null> {
-    return prisma.submission.findFirst({
-      where: { creatorId, contestId, ...notDeleted },
-      include: submissionInclude,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    });
+    const doc = await (
+      await submissions()
+    ).findOne(
+      { creatorId, contestId, ...notDeleted },
+      { sort: { createdAt: -1, _id: -1 } },
+    );
+    return doc ? toRecord(doc) : null;
   }
 
   static async findByObjectKey(objectKey: string): Promise<SubmissionRecord | null> {
-    return prisma.submission.findUnique({
-      where: { objectKey },
-      include: submissionInclude,
-    });
+    const doc = await (await submissions()).findOne({ objectKey });
+    return doc ? toRecord(doc) : null;
   }
 
   static async listByCreatorId(
     creatorId: string,
     options?: { includeDeleted?: boolean; domain?: VideoDomain },
   ): Promise<SubmissionRecord[]> {
-    return prisma.submission.findMany({
-      where: {
-        creatorId,
-        ...(options?.domain ? { domain: options.domain } : {}),
-        ...(options?.includeDeleted ? {} : notDeleted),
-      },
-      include: submissionInclude,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    });
+    const where: Filter<SubmissionDoc> = { creatorId };
+    if (options?.domain) where.domain = options.domain;
+    if (!options?.includeDeleted) Object.assign(where, notDeleted);
+    const docs = await (
+      await submissions()
+    )
+      .find(where)
+      .sort({ createdAt: -1, _id: -1 })
+      .toArray();
+    return Promise.all(docs.map(toRecord));
   }
 
   static async listApprovedByCreatorId(
     creatorId: string,
     options?: { domain?: VideoDomain },
   ): Promise<SubmissionRecord[]> {
-    return prisma.submission.findMany({
-      where: {
-        creatorId,
-        status: SubmissionStatus.APPROVED,
-        ...(options?.domain ? { domain: options.domain } : {}),
-        ...notDeleted,
-      },
-      include: submissionInclude,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    });
+    const where: Filter<SubmissionDoc> = {
+      creatorId,
+      status: SubmissionStatus.APPROVED,
+      ...notDeleted,
+    };
+    if (options?.domain) where.domain = options.domain;
+    const docs = await (
+      await submissions()
+    )
+      .find(where)
+      .sort({ createdAt: -1, _id: -1 })
+      .toArray();
+    return Promise.all(docs.map(toRecord));
   }
 
   static async pageByCreator(creatorId: string, skip: number, take: number) {
     const where = { creatorId };
-    const [rows, totalCount] = await Promise.all([
-      prisma.submission.findMany({
-        where,
-        include: submissionInclude,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        skip,
-        take,
-      }),
-      prisma.submission.count({ where }),
+    const collection = await submissions();
+    const [docs, totalCount] = await Promise.all([
+      collection
+        .find(where)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(take)
+        .toArray(),
+      collection.countDocuments(where),
     ]);
-    return { rows, totalCount };
+    return { rows: await Promise.all(docs.map(toRecord)), totalCount };
   }
 
-  /**
-   * One creator's submissions with contest identity.
-   * Scoped by creatorId (indexed). This is not a full-table read.
-   */
   static async listCreatorParticipation(creatorId: string) {
-    return prisma.submission.findMany({
-      where: { creatorId },
-      select: {
-        id: true,
-        title: true,
-        status: true,
-        createdAt: true,
-        updatedAt: true,
-        contestId: true,
-        communityScore: true,
-        totalVotes: true,
-        deletedAt: true,
-        deletedBy: {
-          select: { id: true, name: true },
-        },
-        contest: {
-          select: {
-            id: true,
-            title: true,
-            status: true,
-          },
-        },
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    });
+    const docs = await (
+      await submissions()
+    )
+      .find({ creatorId })
+      .sort({ createdAt: -1, _id: -1 })
+      .toArray();
+    return Promise.all(
+      docs.map(async (doc) => {
+        const contest = await contestSummary(doc.contestId);
+        const deletedBy = await userSummary(doc.deletedById);
+        return {
+          id: doc._id,
+          title: doc.title,
+          status: doc.status,
+          createdAt: doc.createdAt,
+          updatedAt: doc.updatedAt,
+          contestId: doc.contestId,
+          communityScore: doc.communityScore,
+          totalVotes: doc.totalVotes,
+          deletedAt: doc.deletedAt,
+          deletedBy: deletedBy ? { id: deletedBy.id, name: deletedBy.name } : null,
+          contest: { id: contest.id, title: contest.title, status: contest.status },
+        };
+      }),
+    );
   }
 
-  /**
-   * Pending-review queue. Oldest first. This is display order, not a moderation SLA.
-   */
   static async listPendingReview(filter?: {
     contestId?: string;
     seriesSlug?: string;
     domain?: VideoDomain;
   }): Promise<ModerationQueueRecord[]> {
-    return prisma.submission.findMany({
-      where: {
-        status: SubmissionStatus.PENDING_REVIEW,
-        ...notDeleted,
-        ...(filter?.contestId ? { contestId: filter.contestId } : {}),
-        ...(filter?.seriesSlug ? { contest: { seriesSlug: filter.seriesSlug } } : {}),
-        ...(filter?.domain ? { domain: filter.domain } : {}),
-      },
-      include: queueInclude,
-      orderBy: { createdAt: 'asc' },
-    });
+    const where: Filter<SubmissionDoc> = {
+      status: SubmissionStatus.PENDING_REVIEW,
+      ...notDeleted,
+    };
+    if (filter?.contestId) where.contestId = filter.contestId;
+    if (filter?.domain) where.domain = filter.domain;
+    if (filter?.seriesSlug) {
+      const contests = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('contests')
+        .find({ seriesSlug: filter.seriesSlug }, { projection: { _id: 1 } })
+        .toArray();
+      where.contestId = { $in: contests.map((row) => String(row._id)) };
+    }
+    const docs = await (await submissions()).find(where).sort({ createdAt: 1 }).toArray();
+    return Promise.all(
+      docs.map(async (doc) => {
+        const record = await toRecord(doc);
+        const creator = await userSummary(doc.creatorId);
+        return {
+          ...record,
+          creator: { id: creator?.id ?? doc.creatorId, name: creator?.name ?? '' },
+        };
+      }),
+    );
   }
 
   static async applyDecision(
@@ -416,90 +504,110 @@ export class SubmissionRepository {
       moderatedById: string;
       moderatedAt: Date;
     },
-    tx: Prisma.TransactionClient = prisma,
+    _tx?: unknown,
   ): Promise<SubmissionRecord> {
-    const current = await tx.submission.findUnique({
-      where: { id },
-      include: submissionInclude,
-    });
-    if (!current) {
-      throw new NotFoundError('Submission not found');
-    }
+    void _tx;
+    const current = await this.findById(id);
+    if (!current) throw new NotFoundError('Submission not found');
     if (
       current.contest.status === ContestStatus.COMPLETED ||
       current.contest.status === ContestStatus.ARCHIVED
     ) {
       throw new ConflictError('Closed contests are read-only historical records');
     }
-    if (current.deletedAt) {
+    if (current.deletedAt)
       throw new ConflictError('Deleted submissions cannot be moderated');
-    }
     if (current.status !== SubmissionStatus.PENDING_REVIEW) {
       throw new ConflictError(
         `Invalid submission status transition from ${current.status}`,
       );
     }
-    return tx.submission.update({
-      where: { id },
-      data: {
-        status: data.status,
-        rejectionReason: data.rejectionReason,
-        moderatedById: data.moderatedById,
-        moderatedAt: data.moderatedAt,
+    const doc = await (
+      await submissions()
+    ).findOneAndUpdate(
+      { _id: id },
+      {
+        $set: {
+          status: data.status,
+          rejectionReason: data.rejectionReason,
+          moderatedById: data.moderatedById,
+          moderatedAt: data.moderatedAt,
+          updatedAt: new Date(),
+        },
       },
-      include: submissionInclude,
-    });
+      { returnDocument: 'after' },
+    );
+    if (!doc) throw new NotFoundError('Submission not found');
+    return toRecord(doc);
   }
 
-  /**
-   * Judging queue source (M08-P02-T04).
-   * APPROVED only. PENDING_REVIEW, REJECTED, and FLAGGED are excluded.
-   * createdAt then id ascending is display order so the list is stable.
-   * It is not a leaderboard ranking (M09). A business sort key is NOT SPECIFIED.
-   */
   static async listApprovedForContest(contestId: string): Promise<JudgingQueueRecord[]> {
-    return prisma.submission.findMany({
-      where: {
-        contestId,
-        status: SubmissionStatus.APPROVED,
-        ...notDeleted,
-      },
-      include: judgingInclude,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    });
+    const docs = await (
+      await submissions()
+    )
+      .find({ contestId, status: SubmissionStatus.APPROVED, ...notDeleted })
+      .sort({ createdAt: -1, _id: -1 })
+      .toArray();
+    return Promise.all(
+      docs.map(async (doc) => {
+        const creator = await userSummary(doc.creatorId);
+        const contest = await contestSummary(doc.contestId);
+        return {
+          ...withApiId(doc),
+          creator: {
+            id: creator?.id ?? doc.creatorId,
+            name: creator?.name ?? '',
+            avatarObjectKey: creator?.avatarObjectKey ?? null,
+          },
+          contest: { id: contest.id, status: contest.status, category: contest.category },
+        };
+      }),
+    );
   }
 
-  /**
-   * Leaderboard ranking source (M09-P01-T01).
-   * APPROVED only. PENDING_REVIEW, REJECTED, and FLAGGED are excluded (BR-WIN-02).
-   * Sorted strictly by communityScore desc, then totalVotes desc (BR-WIN-01).
-   * Deterministic id asc is technical tie-breaker only.
-   */
   static async listLeaderboardForContest(
     contestId: string,
     category?: string,
   ): Promise<LeaderboardRecord[]> {
-    return prisma.submission.findMany({
-      where: {
-        contestId,
-        status: SubmissionStatus.APPROVED,
-        ...notDeleted,
-        ...(category && category !== 'ALL'
-          ? {
-              OR: [
-                { tags: { has: category } },
-                { contest: { category: { slug: category } } },
-                {
-                  contest: {
-                    category: { name: { equals: category, mode: 'insensitive' } },
-                  },
-                },
-              ],
-            }
-          : {}),
-      },
-      include: leaderboardInclude,
-      orderBy: [{ communityScore: 'desc' }, { totalVotes: 'desc' }, { id: 'asc' }],
-    });
+    const docs = await (
+      await submissions()
+    )
+      .find({ contestId, status: SubmissionStatus.APPROVED, ...notDeleted })
+      .sort({ communityScore: -1, totalVotes: -1, _id: 1 })
+      .toArray();
+    const contest = await contestSummary(contestId);
+    let filtered = docs;
+    if (category && category !== 'ALL') {
+      const categoryDoc = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('categories')
+        .findOne({ name: category }, { collation: CASE_INSENSITIVE_COLLATION });
+      filtered = docs.filter((doc) => {
+        if (doc.tags.includes(category)) return true;
+        if (contest.category?.slug === category) return true;
+        if (categoryDoc && contest.category?.id === String(categoryDoc._id)) return true;
+        return false;
+      });
+    }
+    return Promise.all(
+      filtered.map(async (doc) => {
+        const creator = await userSummary(doc.creatorId);
+        return {
+          ...withApiId(doc),
+          creator: {
+            id: creator?.id ?? doc.creatorId,
+            name: creator?.name ?? '',
+            avatarObjectKey: creator?.avatarObjectKey ?? null,
+          },
+          contest: {
+            id: contest.id,
+            title: contest.title,
+            status: contest.status,
+            category: contest.category,
+          },
+        };
+      }),
+    );
   }
 }

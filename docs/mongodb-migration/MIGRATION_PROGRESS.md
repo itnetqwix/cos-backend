@@ -28,6 +28,10 @@ Single source of truth. Status values only:
 | MongoDB foundation (client, plugin, env names) | `Tested` |
 | Health | `Tested` |
 | Auth / Users / verify + reset tokens | `Tested` |
-| Contests / Submissions and later modules | `Audited` |
+| Admin / Creator management | `Tested` |
+| Contests / Categories / Recurring contests | `Tested` |
+| Submissions / S3 media metadata | `Tested` |
+| Moderation, judging, ratings, leaderboards, pledge, Ripskis counter | `Audited` |
 
-Phase 6 Batch 1 tests: 33 passed against `ripskis_staging`. Batch 2 is not started.
+Phase 6 Batch 1 tests: 33 passed against `ripskis_staging`.
+Phase 6 Batch 2 tests: 4 staging integration tests passed against `ripskis_staging`. Synthetic Batch 2 documents cleaned up (0 leftover). Batch 3 is not started.

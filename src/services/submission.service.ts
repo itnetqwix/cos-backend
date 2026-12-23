@@ -36,7 +36,6 @@ import { NotificationService } from './notification.service.js';
 import { resolveSubmissionCategory } from './video-category.service.js';
 import { PLEDGE_SERIES_SLUG } from './contest-schedule.js';
 import { readStoredFormats, resolvePledgeUploadConfig } from './pledge-cycle-config.js';
-import { prisma } from '../config/database.js';
 
 /**
  * Creator submission ingest (M06-P03-T02).
@@ -108,17 +107,32 @@ async function uploadLimitsForContest(contest: {
       allowedVideoFormats: unknown;
     }> = [];
     try {
-      allCycles = await prisma.contest.findMany({
-        where: { seriesSlug: PLEDGE_SERIES_SLUG },
-        select: {
-          id: true,
-          cycleMonth: true,
-          seriesSlug: true,
-          maxVideoSizeMb: true,
-          maxVideoDurationSeconds: true,
-          allowedVideoFormats: true,
-        },
-      });
+      const { getMongoDb } = await import('../config/mongodb.js');
+      const rows = await (
+        await getMongoDb()
+      )
+        .collection('contests')
+        .find(
+          { seriesSlug: PLEDGE_SERIES_SLUG },
+          {
+            projection: {
+              cycleMonth: 1,
+              seriesSlug: 1,
+              maxVideoSizeMb: 1,
+              maxVideoDurationSeconds: 1,
+              allowedVideoFormats: 1,
+            },
+          },
+        )
+        .toArray();
+      allCycles = rows.map((row) => ({
+        id: String(row._id),
+        cycleMonth: (row.cycleMonth as string | null) ?? null,
+        seriesSlug: (row.seriesSlug as string | null) ?? null,
+        maxVideoSizeMb: (row.maxVideoSizeMb as number | null) ?? null,
+        maxVideoDurationSeconds: (row.maxVideoDurationSeconds as number | null) ?? null,
+        allowedVideoFormats: row.allowedVideoFormats ?? null,
+      }));
     } catch {
       // In isolated tests where prisma is unconfigured
     }

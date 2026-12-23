@@ -45,6 +45,7 @@ function row(
   const now = new Date('2026-10-04T00:00:00.000Z');
   return {
     id,
+    domain: 'REGULAR' as SubmissionRecord['domain'],
     contestId: CONTEST,
     creatorId,
     title: id === MINE ? 'Night Shift Bit' : 'Other Bit',
@@ -511,7 +512,7 @@ describe('creator submission soft delete', { concurrency: false }, () => {
     assert.doesNotMatch(body('listCreatorParticipation'), /notDeleted/);
     assert.match(body('softDeleteOwned'), /updateMany/);
     assert.doesNotMatch(body('softDeleteOwned'), /submission\.delete/);
-    assert.match(body('deleteById'), /submission\.delete/);
+    assert.match(body('deleteById'), /deleteOne/);
     assert.match(rating, /s\."deletedAt" IS NULL/);
   });
 });

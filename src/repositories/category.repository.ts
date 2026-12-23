@@ -1,19 +1,29 @@
-import { Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { randomUUID } from 'node:crypto';
+import type { Filter } from 'mongodb';
+import { CASE_INSENSITIVE_COLLATION, getMongoDb } from '../config/mongodb.js';
+import { ConflictError } from '../utils/response.js';
+import { escapeRegex } from '../utils/mongo-doc.js';
+import { isDuplicateKeyError, withApiId } from '../utils/mongo-id.js';
 
-const categorySelect = {
-  id: true,
-  name: true,
-  slug: true,
-  description: true,
-  isActive: true,
-  createdAt: true,
-  updatedAt: true,
-} satisfies Prisma.CategorySelect;
+type CategoryDoc = {
+  _id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+};
 
-export type CategoryRecord = Prisma.CategoryGetPayload<{
-  select: typeof categorySelect;
-}>;
+export type CategoryRecord = {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+};
 
 export interface CreateCategoryData {
   name: string;
@@ -41,73 +51,99 @@ export type CategoryAdminRecord = CategoryRecord & {
   contestCount: number;
 };
 
+async function categories() {
+  return (await getMongoDb()).collection<CategoryDoc>('categories');
+}
+
+function toRecord(doc: CategoryDoc): CategoryRecord {
+  return withApiId(doc);
+}
+
 export class CategoryRepository {
   static async create(data: CreateCategoryData): Promise<CategoryRecord> {
-    return prisma.category.create({
-      data: {
-        name: data.name,
-        slug: data.slug,
-        description: data.description ?? null,
-        isActive: data.isActive ?? true,
-      },
-      select: categorySelect,
-    });
+    const now = new Date();
+    const doc: CategoryDoc = {
+      _id: randomUUID(),
+      name: data.name,
+      slug: data.slug,
+      description: data.description ?? null,
+      isActive: data.isActive ?? true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      await (await categories()).insertOne(doc);
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        throw new ConflictError('A category with this name already exists');
+      }
+      throw error;
+    }
+    return toRecord(doc);
   }
 
   static async update(id: string, data: UpdateCategoryData): Promise<CategoryRecord> {
-    return prisma.category.update({
-      where: { id },
-      data,
-      select: categorySelect,
-    });
+    try {
+      const doc = await (
+        await categories()
+      ).findOneAndUpdate(
+        { _id: id },
+        { $set: { ...data, updatedAt: new Date() } },
+        { returnDocument: 'after' },
+      );
+      if (!doc) throw new Error('Category not found');
+      return toRecord(doc);
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        throw new ConflictError('A category with this name already exists');
+      }
+      throw error;
+    }
   }
 
   static async deleteById(id: string): Promise<void> {
-    await prisma.category.delete({ where: { id } });
+    await (await categories()).deleteOne({ _id: id });
   }
 
   static async list(): Promise<CategoryRecord[]> {
-    return prisma.category.findMany({
-      select: categorySelect,
-      orderBy: { name: 'asc' },
-    });
+    const docs = await (await categories()).find({}).sort({ name: 1 }).toArray();
+    return docs.map(toRecord);
   }
 
   static async findById(id: string): Promise<CategoryRecord | null> {
-    return prisma.category.findUnique({
-      where: { id },
-      select: categorySelect,
-    });
+    const doc = await (await categories()).findOne({ _id: id });
+    return doc ? toRecord(doc) : null;
   }
 
   static async findBySlug(slug: string): Promise<CategoryRecord | null> {
-    return prisma.category.findUnique({
-      where: { slug },
-      select: categorySelect,
-    });
+    const doc = await (await categories()).findOne({ slug });
+    return doc ? toRecord(doc) : null;
   }
 
   static async findByNameInsensitive(name: string): Promise<CategoryRecord | null> {
-    return prisma.category.findFirst({
-      where: { name: { equals: name, mode: 'insensitive' } },
-      select: categorySelect,
-    });
+    const doc = await (
+      await categories()
+    ).findOne({ name }, { collation: CASE_INSENSITIVE_COLLATION });
+    return doc ? toRecord(doc) : null;
   }
 
   static async listActive(): Promise<CategoryRecord[]> {
-    return prisma.category.findMany({
-      where: { isActive: true },
-      select: categorySelect,
-      orderBy: { name: 'asc' },
-    });
+    const docs = await (
+      await categories()
+    )
+      .find({ isActive: true })
+      .sort({ name: 1 })
+      .toArray();
+    return docs.map(toRecord);
   }
 
   static async countReferences(
     id: string,
   ): Promise<{ submissions: number; contests: number }> {
+    const db = await getMongoDb();
     const [submissions, contests] = await Promise.all([
-      prisma.submission.count({ where: { categoryId: id } }),
-      prisma.contest.count({ where: { categoryId: id } }),
+      db.collection('submissions').countDocuments({ categoryId: id }),
+      db.collection('contests').countDocuments({ categoryId: id }),
     ]);
     return { submissions, contests };
   }
@@ -116,45 +152,35 @@ export class CategoryRepository {
     filters: CategoryListFilters,
   ): Promise<{ items: CategoryAdminRecord[]; totalCount: number }> {
     const search = filters.search?.trim();
-    const where: Prisma.CategoryWhereInput = {
+    const where: Filter<CategoryDoc> = {
       ...(filters.isActive === undefined ? {} : { isActive: filters.isActive }),
-      ...(search
-        ? {
-            OR: [
-              { name: { contains: search, mode: 'insensitive' } },
-              { description: { contains: search, mode: 'insensitive' } },
-            ],
-          }
-        : {}),
     };
-
+    if (search) {
+      const regex = { $regex: escapeRegex(search), $options: 'i' };
+      where.$or = [{ name: regex }, { description: regex }];
+    }
+    const collection = await categories();
     const [rows, totalCount] = await Promise.all([
-      prisma.category.findMany({
-        where,
-        select: {
-          ...categorySelect,
-          _count: { select: { submissions: true, contests: true } },
-        },
-        orderBy: [{ name: 'asc' }, { id: 'asc' }],
-        skip: filters.skip,
-        take: filters.take,
-      }),
-      prisma.category.count({ where }),
+      collection
+        .find(where)
+        .sort({ name: 1, _id: 1 })
+        .skip(filters.skip)
+        .limit(filters.take)
+        .toArray(),
+      collection.countDocuments(where),
     ]);
-
-    return {
-      totalCount,
-      items: rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        slug: row.slug,
-        description: row.description,
-        isActive: row.isActive,
-        createdAt: row.createdAt,
-        updatedAt: row.updatedAt,
-        submissionCount: row._count.submissions,
-        contestCount: row._count.contests,
+    const db = await getMongoDb();
+    const items = await Promise.all(
+      rows.map(async (row) => ({
+        ...toRecord(row),
+        submissionCount: await db
+          .collection('submissions')
+          .countDocuments({ categoryId: row._id }),
+        contestCount: await db
+          .collection('contests')
+          .countDocuments({ categoryId: row._id }),
       })),
-    };
+    );
+    return { totalCount, items };
   }
 }

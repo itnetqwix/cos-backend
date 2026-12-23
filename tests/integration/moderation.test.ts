@@ -36,6 +36,7 @@ function submissionRow(
   const now = new Date('2026-10-04T00:00:00.000Z');
   return {
     id,
+    domain: 'REGULAR' as SubmissionRecord['domain'],
     contestId: CONTEST_ID,
     creatorId: CREATOR_ID,
     title: `Entry ${id.slice(-4)}`,

@@ -1,6 +1,6 @@
 import { AuditAction, ContestStatus, Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
 import { AuditLogRepository } from '../repositories/audit-log.repository.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/response.js';
 import {
   CreateRecurringContestInput,
@@ -421,24 +421,28 @@ export class RecurringContestService {
       try {
         const { year, month } = utcCycleMonth(now);
         const boundaries = getUtcMonthBoundaries(year, month);
-        await prisma.contest.updateMany({
-          where: {
+        const { getMongoDb } = await import('../config/mongodb.js');
+        await (await getMongoDb()).collection<MongoDoc>('contests').updateMany(
+          {
             seriesSlug: PLEDGE_SERIES_SLUG,
             cycleMonth: boundaries.cycleMonth,
             status: ContestStatus.ACTIVE,
           },
-          data: {
-            ...(bannerObjectKey !== undefined
-              ? {
-                  bannerObjectKey: bannerObjectKey ?? null,
-                  ...(bannerObjectKey ? { bannerUrl: null } : {}),
-                }
-              : {}),
-            ...(input.bannerUrl !== undefined && bannerObjectKey === undefined
-              ? { bannerUrl: data.bannerUrl ?? null }
-              : {}),
+          {
+            $set: {
+              ...(bannerObjectKey !== undefined
+                ? {
+                    bannerObjectKey: bannerObjectKey ?? null,
+                    ...(bannerObjectKey ? { bannerUrl: null } : {}),
+                  }
+                : {}),
+              ...(input.bannerUrl !== undefined && bannerObjectKey === undefined
+                ? { bannerUrl: data.bannerUrl ?? null }
+                : {}),
+              updatedAt: new Date(),
+            },
           },
-        });
+        );
       } catch {
         // Best effort sync to active month cycle
       }
@@ -847,13 +851,6 @@ function pledgeSettingsForWrite(
   return data;
 }
 
-const categorySelect = {
-  id: true,
-  name: true,
-  slug: true,
-  description: true,
-} as const;
-
 function toRow(
   row: {
     id: string;
@@ -928,89 +925,108 @@ function toRow(
   };
 }
 
+async function loadContestRow(id: string) {
+  const { ContestRepository } = await import('../repositories/contest.repository.js');
+  return ContestRepository.findById(id);
+}
+
+async function listContestRows(where: Record<string, unknown>) {
+  const { getMongoDb } = await import('../config/mongodb.js');
+  const { ContestRepository } = await import('../repositories/contest.repository.js');
+  const docs = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('contests')
+    .find(where)
+    .toArray();
+  const rows = await Promise.all(
+    docs.map((doc) => ContestRepository.findById(String(doc._id))),
+  );
+  return rows.filter((row): row is NonNullable<typeof row> => row !== null);
+}
+
 const prismaRecurringStore: RecurringStore = {
   async listTemplates() {
-    const rows = await prisma.contest.findMany({
-      where: { cycleMonth: null, isRecurringMonthly: true, seriesSlug: { not: null } },
-      include: { category: { select: categorySelect } },
-      orderBy: { title: 'asc' },
+    const rows = await listContestRows({
+      cycleMonth: null,
+      isRecurringMonthly: true,
+      seriesSlug: { $ne: null },
     });
-    return rows.map(toRow);
+    return rows.sort((a, b) => a.title.localeCompare(b.title)).map((row) => toRow(row));
   },
   async findById(id) {
-    const row = await prisma.contest.findUnique({
-      where: { id },
-      include: { category: { select: categorySelect } },
-    });
+    const row = await loadContestRow(id);
     if (!row) return null;
-    const submissionCount = await prisma.submission.count({
-      where: { contestId: id, deletedAt: null },
-    });
+    const { getMongoDb } = await import('../config/mongodb.js');
+    const submissionCount = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('submissions')
+      .countDocuments({
+        contestId: id,
+        deletedAt: null,
+      });
     return toRow(row, submissionCount);
   },
   async findTemplateBySlug(seriesSlug) {
-    const row = await prisma.contest.findFirst({
-      where: { seriesSlug, cycleMonth: null },
-      include: { category: { select: categorySelect } },
-    });
-    return row ? toRow(row) : null;
+    const rows = await listContestRows({ seriesSlug, cycleMonth: null });
+    return rows[0] ? toRow(rows[0]) : null;
   },
   async listCycles(seriesSlug) {
-    const rows = await prisma.contest.findMany({
-      where: { seriesSlug, cycleMonth: { not: null } },
-      include: { category: { select: categorySelect } },
-    });
-    return rows.map(toRow);
+    const rows = await listContestRows({ seriesSlug, cycleMonth: { $ne: null } });
+    return rows.map((row) => toRow(row));
   },
   async insert(row) {
     const parts = utcCycleMonth(new Date());
     const bounds = getUtcMonthBoundaries(parts.year, parts.month);
     try {
-      const created = await prisma.contest.create({
-        data: {
-          id: row.id,
-          title: row.title,
-          description: row.description,
-          status: row.status,
-          timezone: 'UTC',
-          startDate: bounds.start,
-          endDate: bounds.end,
-          votingClosesAt: null,
-          seriesSlug: row.seriesSlug,
-          cycleMonth: null,
-          isRecurringMonthly: true,
-          minOverallVoters: row.minOverallVoters,
-          minCategoryVoters: row.minCategoryVoters,
-          autoAdvanceDelayMs: row.autoAdvanceDelayMs,
-          categoryId: row.categoryId,
-          scoringCategories: parseStoredCategories(
-            row.scoringCategories ?? null,
-          ) as unknown as Prisma.InputJsonValue,
-          combinedScoreEnabled: row.combinedScoreEnabled === true,
-          tagline: row.tagline,
-          bannerUrl: row.bannerUrl,
-          bannerObjectKey: row.bannerObjectKey,
-          thumbnailUrl: row.thumbnailUrl,
-          prizeSummary: row.prizeSummary,
-          rules:
-            row.rules === null ? Prisma.JsonNull : (row.rules as Prisma.InputJsonValue),
-          configFrozenAt: null,
-          winnerCount: row.winnerCount,
-          maxVideoSizeMb: row.maxVideoSizeMb,
-          maxVideoDurationSeconds: row.maxVideoDurationSeconds,
-          allowedVideoFormats:
-            row.allowedVideoFormats == null
-              ? Prisma.JsonNull
-              : (row.allowedVideoFormats as unknown as Prisma.InputJsonValue),
-          rankingNeedsReview: false,
-        },
-        include: { category: { select: categorySelect } },
+      const { ContestRepository } = await import('../repositories/contest.repository.js');
+      const now = new Date();
+      await ContestRepository.insertRaw({
+        _id: row.id,
+        title: row.title,
+        description: row.description,
+        status: row.status,
+        timezone: 'UTC',
+        startDate: bounds.start,
+        endDate: bounds.end,
+        votingClosesAt: null,
+        seriesSlug: row.seriesSlug,
+        cycleMonth: null,
+        isRecurringMonthly: true,
+        minOverallVoters: row.minOverallVoters,
+        minCategoryVoters: row.minCategoryVoters,
+        autoAdvanceDelayMs: row.autoAdvanceDelayMs,
+        categoryId: row.categoryId,
+        scoringCategories: parseStoredCategories(row.scoringCategories ?? null),
+        combinedScoreEnabled: row.combinedScoreEnabled === true,
+        tagline: row.tagline,
+        bannerUrl: row.bannerUrl,
+        bannerObjectKey: row.bannerObjectKey,
+        thumbnailUrl: row.thumbnailUrl,
+        prizeSummary: row.prizeSummary,
+        rules: row.rules,
+        configFrozenAt: null,
+        winnerCount: row.winnerCount,
+        maxVideoSizeMb: row.maxVideoSizeMb,
+        maxVideoDurationSeconds: row.maxVideoDurationSeconds,
+        allowedVideoFormats: row.allowedVideoFormats,
+        rankingNeedsReview: false,
+        isWinnersFinalized: false,
+        winnersFinalizedAt: null,
+        winnersData: null,
+        createdAt: now,
+        updatedAt: now,
       });
-      return toRow(created);
+      const created = await ContestRepository.findById(row.id);
+      return toRow(created!);
     } catch (error) {
       if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
+        error instanceof ConflictError ||
+        (typeof error === 'object' &&
+          error !== null &&
+          'code' in error &&
+          (error as { code?: number }).code === 11000)
       ) {
         throw new ConflictError('Series slug already exists');
       }
@@ -1018,61 +1034,53 @@ const prismaRecurringStore: RecurringStore = {
     }
   },
   async update(id, data) {
-    const updated = await prisma.contest.update({
-      where: { id },
-      data: {
-        title: data.title,
-        description: data.description,
-        status: data.status,
-        tagline: data.tagline,
-        bannerUrl: data.bannerUrl,
-        bannerObjectKey: data.bannerObjectKey,
-        thumbnailUrl: data.thumbnailUrl,
-        categoryId: data.categoryId,
-        prizeSummary: data.prizeSummary,
-        autoAdvanceDelayMs: data.autoAdvanceDelayMs,
-        minOverallVoters: data.minOverallVoters,
-        minCategoryVoters: data.minCategoryVoters,
-        scoringCategories:
-          data.scoringCategories === undefined
-            ? undefined
-            : (parseStoredCategories(
-                data.scoringCategories,
-              ) as unknown as Prisma.InputJsonValue),
-        combinedScoreEnabled: data.combinedScoreEnabled,
-        rules:
-          data.rules === undefined
-            ? undefined
-            : data.rules === null
-              ? Prisma.JsonNull
-              : (data.rules as Prisma.InputJsonValue),
-        winnerCount: data.winnerCount,
-        maxVideoSizeMb: data.maxVideoSizeMb,
-        maxVideoDurationSeconds: data.maxVideoDurationSeconds,
-        allowedVideoFormats:
-          data.allowedVideoFormats === undefined
-            ? undefined
-            : data.allowedVideoFormats === null
-              ? Prisma.JsonNull
-              : (data.allowedVideoFormats as unknown as Prisma.InputJsonValue),
-        rankingNeedsReview: data.rankingNeedsReview,
-        startDate: data.startDate ?? undefined,
-        endDate: data.endDate ?? undefined,
-        votingClosesAt: data.votingClosesAt,
-      },
-      include: { category: { select: categorySelect } },
-    });
-    return toRow(updated);
+    const { getMongoDb } = await import('../config/mongodb.js');
+    const patch: Record<string, unknown> = { updatedAt: new Date() };
+    for (const [key, value] of Object.entries({
+      title: data.title,
+      description: data.description,
+      status: data.status,
+      tagline: data.tagline,
+      bannerUrl: data.bannerUrl,
+      bannerObjectKey: data.bannerObjectKey,
+      thumbnailUrl: data.thumbnailUrl,
+      categoryId: data.categoryId,
+      prizeSummary: data.prizeSummary,
+      autoAdvanceDelayMs: data.autoAdvanceDelayMs,
+      minOverallVoters: data.minOverallVoters,
+      minCategoryVoters: data.minCategoryVoters,
+      scoringCategories:
+        data.scoringCategories === undefined
+          ? undefined
+          : parseStoredCategories(data.scoringCategories),
+      combinedScoreEnabled: data.combinedScoreEnabled,
+      rules: data.rules,
+      winnerCount: data.winnerCount,
+      maxVideoSizeMb: data.maxVideoSizeMb,
+      maxVideoDurationSeconds: data.maxVideoDurationSeconds,
+      allowedVideoFormats: data.allowedVideoFormats,
+      rankingNeedsReview: data.rankingNeedsReview,
+      startDate: data.startDate ?? undefined,
+      endDate: data.endDate ?? undefined,
+      votingClosesAt: data.votingClosesAt,
+    })) {
+      if (value !== undefined) patch[key] = value;
+    }
+    await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('contests')
+      .updateOne({ _id: id }, { $set: patch });
+    const updated = await loadContestRow(id);
+    return toRow(updated!);
   },
   async remove(id) {
-    await prisma.contest.delete({ where: { id } });
+    const { ContestRepository } = await import('../repositories/contest.repository.js');
+    await ContestRepository.deleteById(id);
   },
   async categoryExists(id) {
-    const category = await prisma.category.findUnique({
-      where: { id },
-      select: { id: true },
-    });
-    return category !== null;
+    const { CategoryRepository } = await import('../repositories/category.repository.js');
+    return (await CategoryRepository.findById(id)) !== null;
   },
   async audit(entry) {
     const action = AuditAction[entry.action];

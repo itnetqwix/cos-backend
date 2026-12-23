@@ -1,4 +1,4 @@
-import { Prisma, Role } from '@prisma/client';
+import { Role } from '@prisma/client';
 import {
   CategoryAdminRecord,
   CategoryRecord,
@@ -94,7 +94,13 @@ function assertSlug(name: string): string {
 }
 
 function isUniqueConflict(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    ((error as { code?: number | string }).code === 11000 ||
+      (error as { code?: string }).code === 'P2002')
+  );
 }
 
 async function assertUniqueName(

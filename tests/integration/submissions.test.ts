@@ -2,7 +2,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { FastifyInstance } from 'fastify';
-import { AccountStatus, ContestStatus, Role, SubmissionStatus } from '@prisma/client';
+import { AccountStatus, ContestStatus, Role, SubmissionStatus, VideoDomain } from '@prisma/client';
 import { buildApp } from '../../src/app.js';
 import { VIDEO_CONSTRAINTS } from '../../src/config/constants.js';
 import { ContestRecord, ContestRepository } from '../../src/repositories/contest.repository.js';
@@ -108,6 +108,7 @@ describe('M06 submission APIs', { concurrency: false }, () => {
       const contest = memory.contests.get(data.contestId);
       const row: SubmissionRecord = {
         id: `dddddddd-dddd-4ddd-8ddd-${memory.seq.toString(16).padStart(12, '0')}`,
+        domain: VideoDomain.REGULAR,
         contestId: data.contestId,
         creatorId: data.creatorId,
         title: data.title,

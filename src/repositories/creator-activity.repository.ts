@@ -1,12 +1,4 @@
 import { CreatorActivityAction, Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
-
-const actorSelect = {
-  id: true,
-  name: true,
-  email: true,
-  role: true,
-} as const;
 
 export interface CreateCreatorActivityData {
   creatorId: string;
@@ -43,36 +35,81 @@ export class CreatorActivityRepository {
   }
 
   static async findLatest(creatorId: string) {
-    return prisma.creatorActivityLog.findFirst({
-      where: { creatorId },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: { createdAt: true },
-    });
+    const { getMongoDb } = await import('../config/mongodb.js');
+    const doc = await (
+      await getMongoDb()
+    )
+      .collection('creator_activity_logs')
+      .find({ creatorId })
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(1)
+      .next();
+    return doc ? { createdAt: doc.createdAt as Date } : null;
   }
 
   static async latestForCreators(creatorIds: string[]) {
     if (creatorIds.length === 0) return [];
-    return prisma.creatorActivityLog.groupBy({
-      by: ['creatorId'],
-      where: { creatorId: { in: creatorIds } },
-      _max: { createdAt: true },
-    });
+    const { getMongoDb } = await import('../config/mongodb.js');
+    const rows = await (
+      await getMongoDb()
+    )
+      .collection('creator_activity_logs')
+      .aggregate([
+        { $match: { creatorId: { $in: creatorIds } } },
+        { $group: { _id: '$creatorId', createdAt: { $max: '$createdAt' } } },
+      ])
+      .toArray();
+    return rows.map((row) => ({
+      creatorId: row._id as string,
+      _max: { createdAt: row.createdAt as Date },
+    }));
   }
 
   static async pageByCreator(creatorId: string, skip: number, take: number) {
+    const { getMongoDb } = await import('../config/mongodb.js');
+    const db = await getMongoDb();
     const where = { creatorId };
-    const [rows, totalCount] = await Promise.all([
-      prisma.creatorActivityLog.findMany({
-        where,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        skip,
-        take,
-        include: {
-          performedBy: { select: actorSelect },
-        },
-      }),
-      prisma.creatorActivityLog.count({ where }),
+    const [docs, totalCount] = await Promise.all([
+      db
+        .collection('creator_activity_logs')
+        .find(where)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(take)
+        .toArray(),
+      db.collection('creator_activity_logs').countDocuments(where),
     ]);
+    const rows = await Promise.all(
+      docs.map(async (doc) => {
+        const actor = doc.performedByUserId
+          ? await db
+              .collection('users')
+              .findOne(
+                { _id: doc.performedByUserId },
+                { projection: { name: 1, email: 1, role: 1 } },
+              )
+          : null;
+        return {
+          id: String(doc._id),
+          creatorId: doc.creatorId,
+          action: doc.action,
+          description: doc.description ?? null,
+          metadata: doc.metadata ?? null,
+          relatedSubmissionId: doc.relatedSubmissionId ?? null,
+          relatedContestId: doc.relatedContestId ?? null,
+          performedByUserId: doc.performedByUserId ?? null,
+          createdAt: doc.createdAt,
+          performedBy: actor
+            ? {
+                id: String(actor._id),
+                name: String(actor.name),
+                email: String(actor.email),
+                role: actor.role,
+              }
+            : null,
+        };
+      }),
+    );
     return { rows, totalCount };
   }
 }
