@@ -1,7 +1,10 @@
-import { Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
-import { publicComedyWhere } from './comedy-public.repository.js';
+import { randomUUID } from 'node:crypto';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
+import { withMongoTransaction } from '../utils/mongo-tx.js';
 import { NotFoundError } from '../utils/response.js';
+import { publicComedyMongoWhere } from './comedy-public.repository.js';
 
 export interface ComedyLikeResult {
   liked: boolean;
@@ -10,97 +13,111 @@ export interface ComedyLikeResult {
 
 const MISSING = 'Comedy highlight not found';
 
-function isUniqueConflict(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
-}
-
-async function lockContent(tx: Prisma.TransactionClient, contentId: string): Promise<void> {
-  await tx.$queryRaw`SELECT "id" FROM "comedy_contents" WHERE "id" = ${contentId} FOR UPDATE`;
-}
-
-async function requirePublicCount(
-  tx: Prisma.TransactionClient,
-  contentId: string,
-): Promise<number> {
-  const row = await tx.comedyContent.findFirst({
-    where: { ...publicComedyWhere, id: contentId },
-    select: { likeCount: true },
-  });
+async function requirePublicCount(contentId: string, session: unknown): Promise<number> {
+  const where = await publicComedyMongoWhere();
+  const row = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('comedy_contents')
+    .findOne({ ...where, _id: contentId }, { session: session as never });
   if (!row) throw new NotFoundError(MISSING);
-  return row.likeCount;
+  return Number(row.likeCount ?? 0);
 }
 
 export class ComedyLikeRepository {
-  /**
-   * Insert and increment commit together. A unique conflict aborts that
-   * transaction, so the duplicate read happens after rollback.
-   */
   static async like(contentId: string, userId: string): Promise<ComedyLikeResult> {
     try {
-      return await prisma.$transaction(async (tx) => {
-        await lockContent(tx, contentId);
-        await requirePublicCount(tx, contentId);
-        await tx.comedyLike.create({ data: { contentId, userId } });
-        const updated = await tx.comedyContent.update({
-          where: { id: contentId },
-          data: { likeCount: { increment: 1 } },
-          select: { likeCount: true },
-        });
-        return { liked: true, likeCount: updated.likeCount };
+      return await withMongoTransaction(async (session) => {
+        await (
+          await getMongoDb()
+        )
+          .collection<MongoDoc>('comedy_contents')
+          .findOneAndUpdate(
+            { _id: contentId },
+            { $set: { updatedAt: new Date() } },
+            { session },
+          );
+        await requirePublicCount(contentId, session);
+        await (
+          await getMongoDb()
+        )
+          .collection<MongoDoc>('comedy_likes')
+          .insertOne(
+            { _id: randomUUID(), contentId, userId, createdAt: new Date() },
+            { session },
+          );
+        const updated = await (
+          await getMongoDb()
+        )
+          .collection<MongoDoc>('comedy_contents')
+          .findOneAndUpdate(
+            { _id: contentId },
+            { $inc: { likeCount: 1 }, $set: { updatedAt: new Date() } },
+            { returnDocument: 'after', session },
+          );
+        return { liked: true, likeCount: Number(updated?.likeCount ?? 0) };
       });
     } catch (error) {
       if (error instanceof NotFoundError) throw error;
-      if (!isUniqueConflict(error)) throw error;
-      const row = await prisma.comedyContent.findFirst({
-        where: { ...publicComedyWhere, id: contentId },
-        select: { likeCount: true },
-      });
-      if (!row) throw new NotFoundError(MISSING);
-      return { liked: true, likeCount: row.likeCount };
+      if (!isDuplicateKeyError(error)) throw error;
+      const likeCount = await requirePublicCount(contentId, undefined);
+      return { liked: true, likeCount };
     }
   }
 
   static async unlike(contentId: string, userId: string): Promise<ComedyLikeResult> {
-    return prisma.$transaction(async (tx) => {
-      await lockContent(tx, contentId);
-      const current = await requirePublicCount(tx, contentId);
-      const removed = await tx.comedyLike.deleteMany({ where: { contentId, userId } });
-      if (removed.count !== 1) {
+    return withMongoTransaction(async (session) => {
+      await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('comedy_contents')
+        .findOneAndUpdate(
+          { _id: contentId },
+          { $set: { updatedAt: new Date() } },
+          { session },
+        );
+      const current = await requirePublicCount(contentId, session);
+      const removed = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('comedy_likes')
+        .deleteOne({ contentId, userId }, { session });
+      if (removed.deletedCount !== 1) {
         return { liked: false, likeCount: current };
       }
-      await tx.comedyContent.updateMany({
-        where: { id: contentId, likeCount: { gt: 0 } },
-        data: { likeCount: { decrement: 1 } },
-      });
-      const fresh = await tx.comedyContent.findFirst({
-        where: { id: contentId },
-        select: { likeCount: true },
-      });
-      return { liked: false, likeCount: fresh?.likeCount ?? current };
+      await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('comedy_contents')
+        .updateOne(
+          { _id: contentId, likeCount: { $gt: 0 } },
+          { $inc: { likeCount: -1 }, $set: { updatedAt: new Date() } },
+          { session },
+        );
+      const fresh = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('comedy_contents')
+        .findOne({ _id: contentId }, { session });
+      return { liked: false, likeCount: Number(fresh?.likeCount ?? current) };
     });
   }
 }
 
-/**
- * Called only from UserRepository.deleteById, after the user row is locked.
- * Each removed like decrements that highlight once. A second pass deletes nothing.
- */
-export async function releaseComedyLikesForDeletedUser(
-  tx: Prisma.TransactionClient,
-  userId: string,
-): Promise<void> {
-  const likes = await tx.comedyLike.findMany({
-    where: { userId },
-    select: { contentId: true },
-  });
+export async function releaseComedyLikesForDeletedUser(userId: string): Promise<void> {
+  const db = await getMongoDb();
+  const likes = await db.collection<MongoDoc>('comedy_likes').find({ userId }).toArray();
   for (const like of likes) {
-    const removed = await tx.comedyLike.deleteMany({
-      where: { userId, contentId: like.contentId },
+    const removed = await db.collection<MongoDoc>('comedy_likes').deleteOne({
+      userId,
+      contentId: like.contentId,
     });
-    if (removed.count !== 1) continue;
-    await tx.comedyContent.updateMany({
-      where: { id: like.contentId, likeCount: { gt: 0 } },
-      data: { likeCount: { decrement: 1 } },
-    });
+    if (removed.deletedCount !== 1) continue;
+    await db
+      .collection<MongoDoc>('comedy_contents')
+      .updateOne(
+        { _id: like.contentId, likeCount: { $gt: 0 } },
+        { $inc: { likeCount: -1 } },
+      );
   }
 }

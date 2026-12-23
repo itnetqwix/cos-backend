@@ -1,5 +1,6 @@
 import { AccountStatus, Role } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
 
 export interface ZooteerInvitee {
   id: string;
@@ -10,17 +11,21 @@ export interface ZooteerInvitee {
   emailVerifiedAt: Date | null;
 }
 
-const inviteeSelect = {
-  id: true,
-  email: true,
-  name: true,
-  role: true,
-  accountStatus: true,
-  emailVerifiedAt: true,
-} as const;
-
 async function readInvitee(id: string): Promise<ZooteerInvitee | null> {
-  return prisma.user.findUnique({ where: { id }, select: inviteeSelect });
+  const row = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('users')
+    .findOne({ _id: id });
+  if (!row) return null;
+  return {
+    id: String(row._id),
+    email: String(row.email),
+    name: String(row.name),
+    role: row.role as Role,
+    accountStatus: row.accountStatus as AccountStatus,
+    emailVerifiedAt: (row.emailVerifiedAt as Date | null) ?? null,
+  };
 }
 
 let lookup: (id: string) => Promise<ZooteerInvitee | null> = readInvitee;

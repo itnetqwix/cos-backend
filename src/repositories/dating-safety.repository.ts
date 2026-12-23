@@ -1,88 +1,115 @@
+import { randomUUID } from 'node:crypto';
 import {
   DatingNotificationType,
   DatingReportCategory,
   DatingReportStatus,
   Prisma,
 } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { datingCol, datingId, hydrateDatingProfile } from './dating-mongo.js';
 
-const blockInclude = {
-  blockedProfile: {
-    include: { photos: { orderBy: { sortOrder: 'asc' as const } } },
-  },
-} satisfies Prisma.DatingBlockInclude;
+export type DatingBlockRecord = {
+  id: string;
+  blockerProfileId: string;
+  blockedProfileId: string;
+  createdAt: Date;
+  blockedProfile: Awaited<ReturnType<typeof hydrateDatingProfile>>;
+};
 
-export type DatingBlockRecord = Prisma.DatingBlockGetPayload<{
-  include: typeof blockInclude;
-}>;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type DatingReportRecord = any;
 
-const reportInclude = {
-  reporterProfile: {
-    include: { photos: { orderBy: { sortOrder: 'asc' as const } } },
-  },
-  reportedProfile: {
-    include: { photos: { orderBy: { sortOrder: 'asc' as const } } },
-  },
-  reviewedBy: { select: { id: true, name: true } },
-  reviewedByAccount: { select: { id: true, email: true } },
-} satisfies Prisma.DatingReportInclude;
+async function hydrateBlock(
+  doc: { _id: string } & Record<string, unknown>,
+): Promise<DatingBlockRecord> {
+  return {
+    ...(datingId(doc as never) as unknown as DatingBlockRecord),
+    blockedProfile: await hydrateDatingProfile(String(doc.blockedProfileId)),
+  };
+}
 
-export type DatingReportRecord = Prisma.DatingReportGetPayload<{
-  include: typeof reportInclude;
-}>;
+async function hydrateReport(
+  doc: { _id: string } & Record<string, unknown>,
+): Promise<DatingReportRecord> {
+  const [reporterProfile, reportedProfile] = await Promise.all([
+    hydrateDatingProfile(String(doc.reporterProfileId)),
+    hydrateDatingProfile(String(doc.reportedProfileId)),
+  ]);
+  return {
+    ...(datingId(doc as never) as DatingReportRecord),
+    reporterProfile,
+    reportedProfile,
+    reviewedBy: null,
+    reviewedByAccount: null,
+  };
+}
 
 export class DatingSafetyRepository {
   static async findBlock(blockerProfileId: string, blockedProfileId: string) {
-    return prisma.datingBlock.findUnique({
-      where: {
-        blockerProfileId_blockedProfileId: { blockerProfileId, blockedProfileId },
-      },
+    const row = await (
+      await datingCol('dating_blocks')
+    ).findOne({
+      blockerProfileId,
+      blockedProfileId,
     });
+    return row ? datingId(row) : null;
   }
 
   static async isEitherBlocked(profileA: string, profileB: string): Promise<boolean> {
-    const count = await prisma.datingBlock.count({
-      where: {
-        OR: [
-          { blockerProfileId: profileA, blockedProfileId: profileB },
-          { blockerProfileId: profileB, blockedProfileId: profileA },
-        ],
-      },
+    const count = await (
+      await datingCol('dating_blocks')
+    ).countDocuments({
+      $or: [
+        { blockerProfileId: profileA, blockedProfileId: profileB },
+        { blockerProfileId: profileB, blockedProfileId: profileA },
+      ],
     });
     return count > 0;
   }
 
   static async blockedIds(profileId: string): Promise<string[]> {
-    const rows = await prisma.datingBlock.findMany({
-      where: { OR: [{ blockerProfileId: profileId }, { blockedProfileId: profileId }] },
-      select: { blockerProfileId: true, blockedProfileId: true },
-    });
+    const rows = await (
+      await datingCol('dating_blocks')
+    )
+      .find({ $or: [{ blockerProfileId: profileId }, { blockedProfileId: profileId }] })
+      .toArray();
     return rows.map((row) =>
-      row.blockerProfileId === profileId ? row.blockedProfileId : row.blockerProfileId,
+      row.blockerProfileId === profileId
+        ? String(row.blockedProfileId)
+        : String(row.blockerProfileId),
     );
   }
 
   static async createBlock(blockerProfileId: string, blockedProfileId: string) {
-    return prisma.datingBlock.create({
-      data: { blockerProfileId, blockedProfileId },
-      include: blockInclude,
-    });
+    if (blockerProfileId === blockedProfileId) {
+      throw new Error('A dating block cannot target the same profile');
+    }
+    const doc = {
+      _id: randomUUID(),
+      blockerProfileId,
+      blockedProfileId,
+      createdAt: new Date(),
+    };
+    await (await datingCol('dating_blocks')).insertOne(doc);
+    return hydrateBlock(doc);
   }
 
   static async deleteBlock(id: string): Promise<void> {
-    await prisma.datingBlock.delete({ where: { id } });
+    await (await datingCol('dating_blocks')).deleteOne({ _id: id });
   }
 
-  static async findBlockById(id: string): Promise<DatingBlockRecord | null> {
-    return prisma.datingBlock.findUnique({ where: { id }, include: blockInclude });
+  static async findBlockById(id: string) {
+    const row = await (await datingCol('dating_blocks')).findOne({ _id: id });
+    return row ? hydrateBlock(row) : null;
   }
 
-  static async listBlocks(blockerProfileId: string): Promise<DatingBlockRecord[]> {
-    return prisma.datingBlock.findMany({
-      where: { blockerProfileId },
-      include: blockInclude,
-      orderBy: { createdAt: 'desc' },
-    });
+  static async listBlocks(blockerProfileId: string) {
+    const rows = await (
+      await datingCol('dating_blocks')
+    )
+      .find({ blockerProfileId })
+      .sort({ createdAt: -1 })
+      .toArray();
+    return Promise.all(rows.map(hydrateBlock));
   }
 
   static async createReport(data: {
@@ -91,30 +118,35 @@ export class DatingSafetyRepository {
     reasonCategory: DatingReportCategory;
     details: string | null;
     evidencePhotoKeys?: string[];
-  }): Promise<DatingReportRecord> {
-    return prisma.datingReport.create({
-      data: {
-        ...data,
-        evidencePhotoKeys: data.evidencePhotoKeys ?? [],
-      },
-      include: reportInclude,
-    });
+  }) {
+    const doc = {
+      _id: randomUUID(),
+      ...data,
+      evidencePhotoKeys: data.evidencePhotoKeys ?? [],
+      status: DatingReportStatus.PENDING,
+      createdAt: new Date(),
+    };
+    await (await datingCol('dating_reports')).insertOne(doc);
+    return hydrateReport(doc);
   }
 
-  static async countReportsSince(
-    reporterProfileId: string,
-    since: Date,
-  ): Promise<number> {
-    return prisma.datingReport.count({
-      where: { reporterProfileId, createdAt: { gte: since } },
+  static async countReportsSince(reporterProfileId: string, since: Date) {
+    return (await datingCol('dating_reports')).countDocuments({
+      reporterProfileId,
+      createdAt: { $gte: since },
     });
   }
 
   static async recentAgainst(reportedProfileId: string, since: Date) {
-    return prisma.datingReport.findMany({
-      where: { reportedProfileId, createdAt: { gte: since } },
-      select: { reporterProfileId: true, reasonCategory: true },
-    });
+    const rows = await (
+      await datingCol('dating_reports')
+    )
+      .find({ reportedProfileId, createdAt: { $gte: since } })
+      .toArray();
+    return rows.map((row) => ({
+      reporterProfileId: String(row.reporterProfileId),
+      reasonCategory: row.reasonCategory,
+    }));
   }
 
   static async listReports(input: {
@@ -122,75 +154,75 @@ export class DatingSafetyRepository {
     reasonCategory?: DatingReportCategory;
     skip: number;
     take: number;
-  }): Promise<{ total: number; rows: DatingReportRecord[] }> {
+  }) {
     const where = {
       ...(input.status ? { status: input.status } : {}),
       ...(input.reasonCategory ? { reasonCategory: input.reasonCategory } : {}),
     };
+    const collection = await datingCol('dating_reports');
     const [total, rows] = await Promise.all([
-      prisma.datingReport.count({ where }),
-      prisma.datingReport.findMany({
-        where,
-        include: reportInclude,
-        orderBy: { createdAt: 'desc' },
-        skip: input.skip,
-        take: input.take,
-      }),
+      collection.countDocuments(where),
+      collection
+        .find(where)
+        .sort({ createdAt: -1 })
+        .skip(input.skip)
+        .limit(input.take)
+        .toArray(),
     ]);
-    return { total, rows };
+    return { total, rows: await Promise.all(rows.map(hydrateReport)) };
   }
 
-  static async findReport(id: string): Promise<DatingReportRecord | null> {
-    return prisma.datingReport.findUnique({ where: { id }, include: reportInclude });
+  static async findReport(id: string) {
+    const row = await (await datingCol('dating_reports')).findOne({ _id: id });
+    return row ? hydrateReport(row) : null;
   }
 
-  static async countOpenSolicitations(): Promise<number> {
-    return prisma.datingReport.count({
-      where: {
-        status: DatingReportStatus.PENDING,
-        reasonCategory: DatingReportCategory.SOLICITATION_OR_DRUG_DEALING,
-      },
+  static async countOpenSolicitations() {
+    return (await datingCol('dating_reports')).countDocuments({
+      status: DatingReportStatus.PENDING,
+      reasonCategory: DatingReportCategory.SOLICITATION_OR_DRUG_DEALING,
     });
   }
 
   static async historyForProfile(reportedProfileId: string, excludeId: string) {
-    return prisma.datingReport.findMany({
-      where: { reportedProfileId, id: { not: excludeId } },
-      orderBy: { createdAt: 'desc' },
-      take: 20,
-      select: {
-        id: true,
-        status: true,
-        reasonCategory: true,
-        createdAt: true,
-        reviewedAt: true,
-        resolutionNotes: true,
-      },
-    });
+    const rows = await (
+      await datingCol('dating_reports')
+    )
+      .find({ reportedProfileId, _id: { $ne: excludeId } })
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .toArray();
+    return rows.map((row) => ({
+      id: String(row._id),
+      status: row.status,
+      reasonCategory: row.reasonCategory,
+      createdAt: row.createdAt,
+      reviewedAt: row.reviewedAt ?? null,
+      resolutionNotes: row.resolutionNotes ?? null,
+    }));
   }
 
-  static async updateReport(
-    id: string,
-    data: Prisma.DatingReportUpdateInput,
-  ): Promise<DatingReportRecord> {
-    return prisma.datingReport.update({ where: { id }, data, include: reportInclude });
+  static async updateReport(id: string, data: Prisma.DatingReportUpdateInput) {
+    const patch = Object.fromEntries(
+      Object.entries(data as Record<string, unknown>).filter(
+        ([, value]) => value !== undefined,
+      ),
+    );
+    await (await datingCol('dating_reports')).updateOne({ _id: id }, { $set: patch });
+    return (await this.findReport(id))!;
   }
 }
 
-const notificationSelect = {
-  id: true,
-  profileId: true,
-  type: true,
-  title: true,
-  body: true,
-  relatedEntityId: true,
-  readAt: true,
-  createdAt: true,
-} satisfies Prisma.DatingNotificationSelect;
-
-export type DatingNotificationRecord = Prisma.DatingNotificationGetPayload<{
-  select: typeof notificationSelect;
-}>;
+export type DatingNotificationRecord = {
+  id: string;
+  profileId: string;
+  type: DatingNotificationType;
+  title: string;
+  body: string | null;
+  relatedEntityId: string | null;
+  readAt: Date | null;
+  createdAt: Date;
+};
 
 export class DatingNotificationRepository {
   static async create(data: {
@@ -199,41 +231,42 @@ export class DatingNotificationRepository {
     title: string;
     body: string | null;
     relatedEntityId: string | null;
-  }): Promise<DatingNotificationRecord> {
-    return prisma.datingNotification.create({ data, select: notificationSelect });
+  }) {
+    const doc = { _id: randomUUID(), ...data, readAt: null, createdAt: new Date() };
+    await (await datingCol('dating_notifications')).insertOne(doc);
+    return datingId(doc) as unknown as DatingNotificationRecord;
   }
 
-  static async list(input: {
-    profileId: string;
-    skip: number;
-    take: number;
-  }): Promise<{ total: number; rows: DatingNotificationRecord[] }> {
+  static async list(input: { profileId: string; skip: number; take: number }) {
     const where = { profileId: input.profileId };
+    const collection = await datingCol('dating_notifications');
     const [total, rows] = await Promise.all([
-      prisma.datingNotification.count({ where }),
-      prisma.datingNotification.findMany({
-        where,
-        select: notificationSelect,
-        orderBy: { createdAt: 'desc' },
-        skip: input.skip,
-        take: input.take,
-      }),
+      collection.countDocuments(where),
+      collection
+        .find(where)
+        .sort({ createdAt: -1 })
+        .skip(input.skip)
+        .limit(input.take)
+        .toArray(),
     ]);
-    return { total, rows };
+    return {
+      total,
+      rows: rows.map((row) => datingId(row) as unknown as DatingNotificationRecord),
+    };
   }
 
   static async markRead(id: string, profileId: string, readAt: Date) {
-    return prisma.datingNotification.updateMany({
-      where: { id, profileId, readAt: null },
-      data: { readAt },
-    });
+    const result = await (
+      await datingCol('dating_notifications')
+    ).updateMany({ _id: id, profileId, readAt: null }, { $set: { readAt } });
+    return { count: result.modifiedCount };
   }
 
   static async markAllRead(profileId: string, readAt: Date) {
-    return prisma.datingNotification.updateMany({
-      where: { profileId, readAt: null },
-      data: { readAt },
-    });
+    const result = await (
+      await datingCol('dating_notifications')
+    ).updateMany({ profileId, readAt: null }, { $set: { readAt } });
+    return { count: result.modifiedCount };
   }
 
   static async markRelatedRead(
@@ -242,9 +275,12 @@ export class DatingNotificationRepository {
     relatedEntityId: string,
     readAt: Date,
   ) {
-    return prisma.datingNotification.updateMany({
-      where: { profileId, type, relatedEntityId, readAt: null },
-      data: { readAt },
-    });
+    const result = await (
+      await datingCol('dating_notifications')
+    ).updateMany(
+      { profileId, type, relatedEntityId, readAt: null },
+      { $set: { readAt } },
+    );
+    return { count: result.modifiedCount };
   }
 }

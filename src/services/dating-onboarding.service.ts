@@ -284,7 +284,7 @@ async function syncProfile(
 
 function imageCount(profile: DatingProfileRecord | null): number {
   return (profile?.photos ?? []).filter(
-    (photo) => !isDatingVideoObjectKey(photo.objectKey),
+    (photo: { objectKey: string }) => !isDatingVideoObjectKey(photo.objectKey),
   ).length;
 }
 

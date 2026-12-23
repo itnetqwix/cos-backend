@@ -1,41 +1,49 @@
+import { randomUUID } from 'node:crypto';
 import { PhotoModerationStatus, Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { ConflictError, ValidationError } from '../utils/response.js';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
+import { withMongoTransaction } from '../utils/mongo-tx.js';
+import { datingCol, datingId } from './dating-mongo.js';
 
-const photoSelect = {
-  id: true,
-  profileId: true,
-  objectKey: true,
-  sortOrder: true,
-  isPrimary: true,
-  caption: true,
-  moderationStatus: true,
-  createdAt: true,
-  updatedAt: true,
-} satisfies Prisma.DatingPhotoSelect;
+export type DatingPhotoRecord = {
+  id: string;
+  profileId: string;
+  objectKey: string;
+  sortOrder: number;
+  isPrimary: boolean;
+  caption: string | null;
+  moderationStatus: PhotoModerationStatus;
+  createdAt: Date;
+  updatedAt: Date;
+};
 
-export type DatingPhotoRecord = Prisma.DatingPhotoGetPayload<{
-  select: typeof photoSelect;
-}>;
+function toPhoto(doc: Parameters<typeof datingId>[0]): DatingPhotoRecord {
+  return datingId(doc) as unknown as DatingPhotoRecord;
+}
 
 export class DatingPhotoRepository {
   static async listByProfile(profileId: string): Promise<DatingPhotoRecord[]> {
-    return prisma.datingPhoto.findMany({
-      where: { profileId },
-      select: photoSelect,
-      orderBy: { sortOrder: 'asc' },
-    });
+    const rows = await (
+      await datingCol('dating_photos')
+    )
+      .find({ profileId })
+      .sort({ sortOrder: 1 })
+      .toArray();
+    return rows.map(toPhoto);
   }
 
   static async count(profileId: string): Promise<number> {
-    return prisma.datingPhoto.count({ where: { profileId } });
+    return (await datingCol('dating_photos')).countDocuments({ profileId });
   }
 
   static async findById(id: string): Promise<DatingPhotoRecord | null> {
-    return prisma.datingPhoto.findUnique({ where: { id }, select: photoSelect });
+    const row = await (await datingCol('dating_photos')).findOne({ _id: id });
+    return row ? toPhoto(row) : null;
   }
 
   static async findByObjectKey(objectKey: string): Promise<DatingPhotoRecord | null> {
-    return prisma.datingPhoto.findUnique({ where: { objectKey }, select: photoSelect });
+    const row = await (await datingCol('dating_photos')).findOne({ objectKey });
+    return row ? toPhoto(row) : null;
   }
 
   static async create(data: {
@@ -46,42 +54,74 @@ export class DatingPhotoRepository {
     caption: string | null;
     moderationStatus?: PhotoModerationStatus;
   }): Promise<DatingPhotoRecord> {
-    return prisma.datingPhoto.create({
-      data: {
-        ...data,
-        moderationStatus: data.moderationStatus ?? PhotoModerationStatus.APPROVED,
-      },
-      select: photoSelect,
-    });
+    if ((await this.count(data.profileId)) >= 6) {
+      throw new ValidationError(
+        'A dating profile cannot have more than 6 photos or videos',
+      );
+    }
+    if (data.isPrimary) {
+      await (
+        await datingCol('dating_photos')
+      ).updateMany(
+        { profileId: data.profileId, isPrimary: true },
+        { $set: { isPrimary: false } },
+      );
+    }
+    const now = new Date();
+    const doc = {
+      _id: randomUUID(),
+      ...data,
+      moderationStatus: data.moderationStatus ?? PhotoModerationStatus.APPROVED,
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      await (await datingCol('dating_photos')).insertOne(doc);
+    } catch (error) {
+      if (isDuplicateKeyError(error)) throw new ConflictError('Photo already exists');
+      throw error;
+    }
+    return toPhoto(doc);
   }
 
   static async update(
     id: string,
     data: Prisma.DatingPhotoUpdateInput,
   ): Promise<DatingPhotoRecord> {
-    return prisma.datingPhoto.update({ where: { id }, data, select: photoSelect });
+    const patch = Object.fromEntries(
+      Object.entries(data as Record<string, unknown>).filter(
+        ([, value]) => value !== undefined,
+      ),
+    );
+    const row = await (
+      await datingCol('dating_photos')
+    ).findOneAndUpdate(
+      { _id: id },
+      { $set: { ...patch, updatedAt: new Date() } },
+      { returnDocument: 'after' },
+    );
+    return toPhoto(row!);
   }
 
   static async deleteById(id: string): Promise<void> {
-    await prisma.datingPhoto.delete({ where: { id } });
+    await (await datingCol('dating_photos')).deleteOne({ _id: id });
   }
 
   static async reorder(
     profileId: string,
     orderedIds: string[],
   ): Promise<DatingPhotoRecord[]> {
-    return prisma.$transaction(async (tx) => {
+    return withMongoTransaction(async (session) => {
       for (let index = 0; index < orderedIds.length; index += 1) {
-        await tx.datingPhoto.update({
-          where: { id: orderedIds[index] },
-          data: { sortOrder: index },
-        });
+        await (
+          await datingCol('dating_photos')
+        ).updateOne(
+          { _id: orderedIds[index], profileId },
+          { $set: { sortOrder: index, updatedAt: new Date() } },
+          { session },
+        );
       }
-      return tx.datingPhoto.findMany({
-        where: { profileId },
-        select: photoSelect,
-        orderBy: { sortOrder: 'asc' },
-      });
+      return this.listByProfile(profileId);
     });
   }
 
@@ -89,20 +129,22 @@ export class DatingPhotoRepository {
     profileId: string,
     photoId: string,
   ): Promise<DatingPhotoRecord[]> {
-    return prisma.$transaction(async (tx) => {
-      await tx.datingPhoto.updateMany({
-        where: { profileId, isPrimary: true },
-        data: { isPrimary: false },
-      });
-      await tx.datingPhoto.update({
-        where: { id: photoId },
-        data: { isPrimary: true },
-      });
-      return tx.datingPhoto.findMany({
-        where: { profileId },
-        select: photoSelect,
-        orderBy: { sortOrder: 'asc' },
-      });
+    return withMongoTransaction(async (session) => {
+      await (
+        await datingCol('dating_photos')
+      ).updateMany(
+        { profileId, isPrimary: true },
+        { $set: { isPrimary: false } },
+        { session },
+      );
+      await (
+        await datingCol('dating_photos')
+      ).updateOne(
+        { _id: photoId, profileId },
+        { $set: { isPrimary: true, updatedAt: new Date() } },
+        { session },
+      );
+      return this.listByProfile(profileId);
     });
   }
 }

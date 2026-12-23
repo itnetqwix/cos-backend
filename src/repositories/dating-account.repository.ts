@@ -1,13 +1,17 @@
-import { DatingAccount, DatingAccountRole, DatingSession, Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { randomUUID } from 'node:crypto';
+import { DatingAccount, DatingAccountRole, DatingSession } from '@prisma/client';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
+import { datingCol, datingId } from './dating-mongo.js';
 
 export class DatingAccountRepository {
   static async findByEmail(email: string): Promise<DatingAccount | null> {
-    return prisma.datingAccount.findUnique({ where: { email } });
+    const row = await (await datingCol('dating_accounts')).findOne({ email });
+    return row ? (datingId(row) as unknown as DatingAccount) : null;
   }
 
   static async findById(id: string): Promise<DatingAccount | null> {
-    return prisma.datingAccount.findUnique({ where: { id } });
+    const row = await (await datingCol('dating_accounts')).findOne({ _id: id });
+    return row ? (datingId(row) as unknown as DatingAccount) : null;
   }
 
   static async create(data: {
@@ -15,7 +19,18 @@ export class DatingAccountRepository {
     passwordHash: string;
     role?: DatingAccountRole;
   }): Promise<DatingAccount> {
-    return prisma.datingAccount.create({ data });
+    const now = new Date();
+    const doc = {
+      _id: randomUUID(),
+      email: data.email,
+      passwordHash: data.passwordHash,
+      role: data.role ?? DatingAccountRole.MEMBER,
+      status: 'ACTIVE',
+      createdAt: now,
+      updatedAt: now,
+    };
+    await (await datingCol('dating_accounts')).insertOne(doc);
+    return datingId(doc) as unknown as DatingAccount;
   }
 }
 
@@ -25,22 +40,26 @@ export class DatingSessionRepository {
     accountId: string;
     expiresAt: Date;
   }): Promise<DatingSession> {
-    return prisma.datingSession.create({ data });
+    const doc = {
+      _id: data.id,
+      accountId: data.accountId,
+      expiresAt: data.expiresAt,
+      createdAt: new Date(),
+    };
+    await (await datingCol('dating_sessions')).insertOne(doc);
+    return datingId(doc) as unknown as DatingSession;
   }
 
   static async findById(id: string): Promise<DatingSession | null> {
-    return prisma.datingSession.findUnique({ where: { id } });
+    const row = await (await datingCol('dating_sessions')).findOne({ _id: id });
+    return row ? (datingId(row) as unknown as DatingSession) : null;
   }
 
   static async deleteById(id: string): Promise<void> {
-    await prisma.datingSession.deleteMany({ where: { id } });
+    await (await datingCol('dating_sessions')).deleteMany({ _id: id });
   }
 }
 
 export function isDatingUniqueEmail(error: unknown): boolean {
-  return (
-    error instanceof Prisma.PrismaClientKnownRequestError &&
-    error.code === 'P2002' &&
-    String(error.meta?.target ?? '').includes('email')
-  );
+  return isDuplicateKeyError(error);
 }

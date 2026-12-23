@@ -1,36 +1,43 @@
-import { LikeTargetType, Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { randomUUID } from 'node:crypto';
+import { LikeTargetType } from '@prisma/client';
+import { datingCol, datingId, hydrateDatingProfile } from './dating-mongo.js';
 
-const likeInclude = {
-  senderProfile: {
-    include: {
-      photos: { orderBy: { sortOrder: 'asc' as const } },
-      preferences: true,
-    },
-  },
-  receiverProfile: {
-    include: {
-      photos: { orderBy: { sortOrder: 'asc' as const } },
-      preferences: true,
-    },
-  },
-} satisfies Prisma.DatingLikeInclude;
+export type DatingLikeRecord = {
+  id: string;
+  senderProfileId: string;
+  receiverProfileId: string;
+  isPass: boolean;
+  comment: string | null;
+  targetType: LikeTargetType;
+  targetId: string | null;
+  createdAt: Date;
+  senderProfile: Awaited<ReturnType<typeof hydrateDatingProfile>>;
+  receiverProfile: Awaited<ReturnType<typeof hydrateDatingProfile>>;
+};
 
-export type DatingLikeRecord = Prisma.DatingLikeGetPayload<{
-  include: typeof likeInclude;
-}>;
+async function hydrateLike(
+  doc: { _id: string } & Record<string, unknown>,
+): Promise<DatingLikeRecord> {
+  const [senderProfile, receiverProfile] = await Promise.all([
+    hydrateDatingProfile(String(doc.senderProfileId)),
+    hydrateDatingProfile(String(doc.receiverProfileId)),
+  ]);
+  return {
+    ...(datingId(doc as never) as unknown as DatingLikeRecord),
+    senderProfile,
+    receiverProfile,
+  };
+}
 
 export class DatingLikeRepository {
-  static async findPair(
-    senderProfileId: string,
-    receiverProfileId: string,
-  ): Promise<DatingLikeRecord | null> {
-    return prisma.datingLike.findUnique({
-      where: {
-        senderProfileId_receiverProfileId: { senderProfileId, receiverProfileId },
-      },
-      include: likeInclude,
+  static async findPair(senderProfileId: string, receiverProfileId: string) {
+    const row = await (
+      await datingCol('dating_likes')
+    ).findOne({
+      senderProfileId,
+      receiverProfileId,
     });
+    return row ? hydrateLike(row) : null;
   }
 
   static async create(data: {
@@ -40,8 +47,13 @@ export class DatingLikeRepository {
     comment: string | null;
     targetType: LikeTargetType;
     targetId: string | null;
-  }): Promise<DatingLikeRecord> {
-    return prisma.datingLike.create({ data, include: likeInclude });
+  }) {
+    if (data.senderProfileId === data.receiverProfileId) {
+      throw new Error('A dating like cannot target the same profile');
+    }
+    const doc = { _id: randomUUID(), ...data, createdAt: new Date() };
+    await (await datingCol('dating_likes')).insertOne(doc);
+    return hydrateLike(doc);
   }
 
   static async update(
@@ -52,27 +64,28 @@ export class DatingLikeRepository {
       targetType: LikeTargetType;
       targetId: string | null;
     },
-  ): Promise<DatingLikeRecord> {
-    return prisma.datingLike.update({ where: { id }, data, include: likeInclude });
+  ) {
+    const row = await (
+      await datingCol('dating_likes')
+    ).findOneAndUpdate({ _id: id }, { $set: data }, { returnDocument: 'after' });
+    return hydrateLike(row!);
   }
 
-  static async countSince(
-    senderProfileId: string,
-    since: Date,
-    isPass: boolean,
-  ): Promise<number> {
-    return prisma.datingLike.count({
-      where: { senderProfileId, isPass, createdAt: { gte: since } },
+  static async countSince(senderProfileId: string, since: Date, isPass: boolean) {
+    return (await datingCol('dating_likes')).countDocuments({
+      senderProfileId,
+      isPass,
+      createdAt: { $gte: since },
     });
   }
 
-  static async listForSender(
-    senderProfileId: string,
-  ): Promise<Array<{ receiverProfileId: string }>> {
-    return prisma.datingLike.findMany({
-      where: { senderProfileId },
-      select: { receiverProfileId: true },
-    });
+  static async listForSender(senderProfileId: string) {
+    const rows = await (
+      await datingCol('dating_likes')
+    )
+      .find({ senderProfileId }, { projection: { receiverProfileId: 1 } })
+      .toArray();
+    return rows.map((row) => ({ receiverProfileId: String(row.receiverProfileId) }));
   }
 
   static async listReceived(input: {
@@ -80,43 +93,39 @@ export class DatingLikeRepository {
     excludedSenderIds: string[];
     skip: number;
     take: number;
-  }): Promise<{ total: number; rows: DatingLikeRecord[] }> {
-    const where: Prisma.DatingLikeWhereInput = {
+  }) {
+    const where = {
       receiverProfileId: input.receiverProfileId,
       isPass: false,
       ...(input.excludedSenderIds.length > 0
-        ? { senderProfileId: { notIn: input.excludedSenderIds } }
+        ? { senderProfileId: { $nin: input.excludedSenderIds } }
         : {}),
     };
+    const collection = await datingCol('dating_likes');
     const [total, rows] = await Promise.all([
-      prisma.datingLike.count({ where }),
-      prisma.datingLike.findMany({
-        where,
-        include: likeInclude,
-        orderBy: { createdAt: 'desc' },
-        skip: input.skip,
-        take: input.take,
-      }),
+      collection.countDocuments(where),
+      collection
+        .find(where)
+        .sort({ createdAt: -1 })
+        .skip(input.skip)
+        .limit(input.take)
+        .toArray(),
     ]);
-    return { total, rows };
+    return { total, rows: await Promise.all(rows.map(hydrateLike)) };
   }
 
-  static async listSent(input: {
-    senderProfileId: string;
-    skip: number;
-    take: number;
-  }): Promise<{ total: number; rows: DatingLikeRecord[] }> {
+  static async listSent(input: { senderProfileId: string; skip: number; take: number }) {
     const where = { senderProfileId: input.senderProfileId, isPass: false };
+    const collection = await datingCol('dating_likes');
     const [total, rows] = await Promise.all([
-      prisma.datingLike.count({ where }),
-      prisma.datingLike.findMany({
-        where,
-        include: likeInclude,
-        orderBy: { createdAt: 'desc' },
-        skip: input.skip,
-        take: input.take,
-      }),
+      collection.countDocuments(where),
+      collection
+        .find(where)
+        .sort({ createdAt: -1 })
+        .skip(input.skip)
+        .limit(input.take)
+        .toArray(),
     ]);
-    return { total, rows };
+    return { total, rows: await Promise.all(rows.map(hydrateLike)) };
   }
 }

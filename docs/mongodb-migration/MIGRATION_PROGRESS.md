@@ -36,8 +36,15 @@ Single source of truth. Status values only:
 | Leaderboards / Winners | `Tested` |
 | Pledge / pledge-month job | `Tested` |
 | Ripskis Counter singleton | `Tested` |
-| One Toke, Friends/Chat, Notifications, LiveKit, Comedy, Hippie Mates | `Audited` |
+| One Toke catalog / reviews / tester applications | `Tested` |
+| Friends / Chat | `Tested` |
+| Notifications | `Tested` |
+| Zooteer + LiveKit | `Tested` |
+| POTCasts + LiveKit | `Tested` |
+| Comedy Highlights | `Tested` |
+| Hippie Mates / Ripmates | `Tested` |
 
 Phase 6 Batch 1 tests: 33 passed against `ripskis_staging`.
 Phase 6 Batch 2 tests: 4 staging integration tests passed against `ripskis_staging`. Synthetic Batch 2 documents cleaned up (0 leftover).
-Phase 6 Batch 3 tests: 5 staging integration tests passed against `ripskis_staging`. Synthetic Batch 3 documents cleaned up (0 leftover). Batch 4 is not started.
+Phase 6 Batch 3 tests: 5 staging integration tests passed against `ripskis_staging`. Synthetic Batch 3 documents cleaned up (0 leftover).
+Phase 6 Batch 4 tests: 8 staging integration tests passed against `ripskis_staging`. Synthetic Batch 4 documents cleaned up (0 leftover). Runtime `prisma.` queries in `src/` are limited to the Prisma plugin disconnect hook. Prisma packages remain for shared enum/types.

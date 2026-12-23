@@ -41,7 +41,9 @@ export class DatingPhotoService {
   ) {
     const profile = await requireDatingProfile(userId);
     if (profile.photos.length >= DATING_MAX_PHOTOS) {
-      throw new ValidationError('A dating profile cannot have more than 6 photos or videos');
+      throw new ValidationError(
+        'A dating profile cannot have more than 6 photos or videos',
+      );
     }
     if (isAllowedDatingVideoContentType(contentType)) {
       assertDatingVideoSize(fileSizeBytes);
@@ -100,7 +102,9 @@ export class DatingPhotoService {
     if (existing) throw new ValidationError('This photo was already confirmed');
     const current = await DatingPhotoRepository.listByProfile(profile.id);
     if (current.length >= DATING_MAX_PHOTOS) {
-      throw new ValidationError('A dating profile cannot have more than 6 photos or videos');
+      throw new ValidationError(
+        'A dating profile cannot have more than 6 photos or videos',
+      );
     }
     const storage = getStorageService();
     const sizeCap = video ? 100 * 1024 * 1024 : DATING_IMAGE_MAX_BYTES;
@@ -108,7 +112,9 @@ export class DatingPhotoService {
       const metadata = await storage.inspectUploadedObject(input.objectKey);
       if (metadata && metadata.contentLength > sizeCap) {
         throw new ValidationError(
-          video ? 'Dating videos must be 100 MB or smaller' : 'Dating images must be 10 MB or smaller',
+          video
+            ? 'Dating videos must be 100 MB or smaller'
+            : 'Dating images must be 10 MB or smaller',
         );
       }
       if (
@@ -162,9 +168,14 @@ export class DatingPhotoService {
     const { profile, photo } = await ownPhoto(userId, photoId);
     const removingImage = !isDatingVideoObjectKey(photo.objectKey);
     const imagesLeft = profile.photos.filter(
-      (row) => row.id !== photo.id && !isDatingVideoObjectKey(row.objectKey),
+      (row: { id: string; objectKey: string }) =>
+        row.id !== photo.id && !isDatingVideoObjectKey(row.objectKey),
     );
-    if (profile.status === DatingProfileStatus.ACTIVE && removingImage && imagesLeft.length === 0) {
+    if (
+      profile.status === DatingProfileStatus.ACTIVE &&
+      removingImage &&
+      imagesLeft.length === 0
+    ) {
       throw new ValidationError('An active dating profile must keep at least one photo');
     }
     await DatingPhotoRepository.deleteById(photo.id);

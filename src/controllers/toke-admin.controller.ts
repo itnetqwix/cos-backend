@@ -1,5 +1,6 @@
 import { FastifyReply, FastifyRequest } from 'fastify';
-import { prisma } from '../config/database.js';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
 import { ReviewStatus } from '@prisma/client';
 import { ProductReviewRepository } from '../repositories/product-review.repository.js';
 import { TokeAuditRepository } from '../repositories/toke-audit.repository.js';
@@ -37,27 +38,42 @@ export class TokeAdminController {
       totalReviewsCount,
       recentAudit,
     ] = await Promise.all([
-      prisma.user.count({ where: { testerStatus: 'VERIFIED' } }),
-      prisma.testerApplication.count({
-        where: { status: { in: ['PENDING', 'UNDER_REVIEW', 'NEEDS_INFORMATION'] } },
+      (await getMongoDb())
+        .collection<MongoDoc>('users')
+        .countDocuments({ testerStatus: 'VERIFIED' }),
+      (await getMongoDb()).collection<MongoDoc>('tester_applications').countDocuments({
+        status: { $in: ['PENDING', 'UNDER_REVIEW', 'NEEDS_INFORMATION'] },
       }),
-      prisma.product.count({ where: { isActive: true, approvalStatus: 'APPROVED' } }),
-      prisma.product.count({ where: { approvalStatus: 'PENDING' } }),
-      prisma.reviewCategory.count({ where: { isActive: true } }),
-      prisma.reviewCategoryProposal.count({ where: { status: 'PENDING' } }),
-      prisma.productReview.count({
-        where: { status: ReviewStatus.SUBMITTED, deletedAt: null },
+      (await getMongoDb()).collection<MongoDoc>('products').countDocuments({
+        isActive: true,
+        approvalStatus: 'APPROVED',
       }),
-      prisma.productReview.count({
-        where: { status: ReviewStatus.PUBLISHED, deletedAt: null },
+      (await getMongoDb()).collection<MongoDoc>('products').countDocuments({
+        approvalStatus: 'PENDING',
       }),
-      prisma.productReview.count({
-        where: {
-          status: { in: [ReviewStatus.REJECTED, ReviewStatus.DISQUALIFIED] },
-          deletedAt: null,
-        },
+      (await getMongoDb()).collection<MongoDoc>('review_categories').countDocuments({
+        isActive: true,
       }),
-      prisma.productReview.count({ where: { deletedAt: null } }),
+      (await getMongoDb())
+        .collection<MongoDoc>('review_category_proposals')
+        .countDocuments({
+          status: 'PENDING',
+        }),
+      (await getMongoDb()).collection<MongoDoc>('product_reviews').countDocuments({
+        status: ReviewStatus.SUBMITTED,
+        deletedAt: null,
+      }),
+      (await getMongoDb()).collection<MongoDoc>('product_reviews').countDocuments({
+        status: ReviewStatus.PUBLISHED,
+        deletedAt: null,
+      }),
+      (await getMongoDb()).collection<MongoDoc>('product_reviews').countDocuments({
+        status: { $in: [ReviewStatus.REJECTED, ReviewStatus.DISQUALIFIED] },
+        deletedAt: null,
+      }),
+      (await getMongoDb()).collection<MongoDoc>('product_reviews').countDocuments({
+        deletedAt: null,
+      }),
       TokeAuditRepository.listPage({ skip: 0, take: 8 }),
     ]);
 
@@ -198,16 +214,20 @@ export class TokeAdminController {
 
     const [revisions, tester] = await Promise.all([
       ProductReviewRepository.listRevisions(id),
-      prisma.user.findUnique({
-        where: { id: review.testerId },
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          testerStatus: true,
-          testerBio: true,
-        },
-      }),
+      (await getMongoDb())
+        .collection<MongoDoc>('users')
+        .findOne({ _id: review.testerId })
+        .then((row) =>
+          row
+            ? {
+                id: String(row._id),
+                name: row.name,
+                email: row.email,
+                testerStatus: row.testerStatus,
+                testerBio: row.testerBio ?? null,
+              }
+            : null,
+        ),
     ]);
 
     return sendSuccess(
@@ -352,61 +372,75 @@ export class TokeAdminController {
   static async testerDetail(request: FastifyRequest, reply: FastifyReply) {
     const { id } = testerIdParamSchema.parse(request.params);
 
-    const user = await prisma.user.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        testerStatus: true,
-        testerBio: true,
-        createdAt: true,
-        updatedAt: true,
-        _count: {
-          select: {
-            reviewsAuthored: true,
-          },
-        },
-        reviewsAuthored: {
-          where: { deletedAt: null },
-          orderBy: { createdAt: 'desc' },
-          take: 20,
-          select: {
-            id: true,
-            status: true,
-            overallScore: true,
-            dispensaryName: true,
-            city: true,
-            state: true,
-            createdAt: true,
-            product: {
-              select: {
-                id: true,
-                name: true,
-                brandName: true,
-              },
-            },
-          },
-        },
-        testerApplications: {
-          orderBy: { createdAt: 'desc' },
-          select: {
-            id: true,
-            status: true,
-            fullName: true,
-            experienceYears: true,
-            preferredProductTypes: true,
-            createdAt: true,
-            reviewedAt: true,
-            rejectionReason: true,
-            applicantNotes: true,
-          },
-        },
-      },
-    });
-
-    if (!user) throw new NotFoundError('Tester not found');
+    const userDoc = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('users')
+      .findOne({ _id: id });
+    if (!userDoc) throw new NotFoundError('Tester not found');
+    const reviewDocs = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('product_reviews')
+      .find({ testerId: id, deletedAt: null })
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .toArray();
+    const reviewsAuthored = await Promise.all(
+      reviewDocs.map(async (review) => {
+        const product = await (
+          await getMongoDb()
+        )
+          .collection<MongoDoc>('products')
+          .findOne({ _id: review.productId });
+        return {
+          id: String(review._id),
+          status: review.status,
+          overallScore: Number(review.overallScore ?? 0),
+          dispensaryName: review.dispensaryName ?? null,
+          city: review.city ?? null,
+          state: review.state ?? null,
+          createdAt: review.createdAt,
+          product: product
+            ? {
+                id: String(product._id),
+                name: product.name,
+                brandName: product.brandName,
+              }
+            : null,
+        };
+      }),
+    );
+    const applicationDocs = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('tester_applications')
+      .find({ userId: id })
+      .sort({ createdAt: -1 })
+      .toArray();
+    const user = {
+      id: String(userDoc._id),
+      name: userDoc.name,
+      email: userDoc.email,
+      role: userDoc.role,
+      testerStatus: userDoc.testerStatus,
+      testerBio: userDoc.testerBio ?? null,
+      createdAt: userDoc.createdAt,
+      updatedAt: userDoc.updatedAt,
+      _count: { reviewsAuthored: reviewDocs.length },
+      reviewsAuthored,
+      testerApplications: applicationDocs.map((row) => ({
+        id: String(row._id),
+        status: row.status,
+        fullName: row.fullName,
+        experienceYears: row.experienceYears ?? null,
+        preferredProductTypes: row.preferredProductTypes ?? [],
+        createdAt: row.createdAt,
+        reviewedAt: row.reviewedAt ?? null,
+        rejectionReason: row.rejectionReason ?? null,
+        applicantNotes: row.applicantNotes ?? null,
+      })),
+    };
 
     const publishedReviews = user.reviewsAuthored.filter((r) => r.status === 'PUBLISHED');
     const publishedCount = publishedReviews.length;
@@ -419,14 +453,32 @@ export class TokeAdminController {
           ) / 10
         : null;
 
-    const auditLogs = await prisma.testerAuditLog.findMany({
-      where: { targetUserId: id },
-      orderBy: { createdAt: 'desc' },
-      take: 20,
-      include: {
-        actor: { select: { id: true, name: true, email: true } },
-      },
-    });
+    const auditDocs = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('tester_audit_logs')
+      .find({ targetUserId: id })
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .toArray();
+    const auditLogs = await Promise.all(
+      auditDocs.map(async (row) => {
+        const actor = await (
+          await getMongoDb()
+        )
+          .collection<MongoDoc>('users')
+          .findOne({ _id: row.actorId });
+        return {
+          id: String(row._id),
+          action: row.action,
+          reason: row.reason ?? null,
+          createdAt: row.createdAt as Date,
+          actor: actor
+            ? { id: String(actor._id), name: actor.name, email: actor.email }
+            : null,
+        };
+      }),
+    );
 
     return sendSuccess(
       reply,

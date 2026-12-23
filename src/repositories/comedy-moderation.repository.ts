@@ -1,66 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import { ComedyContentStatus, ComedySourcePlatform, Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
-import { youtubeEmbed } from './comedy-public.repository.js';
+import type { ClientSession } from 'mongodb';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
+import { escapeRegex } from '../utils/mongo-doc.js';
+import { withMongoTransaction } from '../utils/mongo-tx.js';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/response.js';
+import { youtubeEmbed } from './comedy-public.repository.js';
 
 const NOT_FOUND = 'Comedy highlight not found';
 const REMOVED = 'This highlight has been removed';
 const ILLEGAL = 'This highlight cannot make that transition';
-
-const catalogSelect = {
-  id: true,
-  title: true,
-  platform: true,
-  status: true,
-  isFeatured: true,
-  publishedAt: true,
-  createdAt: true,
-  category: { select: { id: true, name: true, slug: true } },
-  submitter: { select: { id: true, name: true, role: true } },
-} satisfies Prisma.ComedyContentSelect;
-
-export interface CatalogItem {
-  id: string;
-  title: string;
-  platform: string;
-  status: ComedyContentStatus;
-  isFeatured: boolean;
-  publishedAt: string | null;
-  createdAt: string;
-  category: { id: string; name: string; slug: string };
-  submitter: { id: string; name: string; role: string };
-}
-
-const queueSelect = {
-  id: true,
-  title: true,
-  description: true,
-  status: true,
-  platform: true,
-  externalId: true,
-  normalizedUrl: true,
-  thumbnailObjectKey: true,
-  deletedAt: true,
-  createdAt: true,
-  category: { select: { id: true, name: true, slug: true, isActive: true } },
-  submitter: { select: { id: true, name: true, role: true } },
-} satisfies Prisma.ComedyContentSelect;
-
-const decisionSelect = {
-  id: true,
-  status: true,
-  rejectionReason: true,
-  publishedAt: true,
-  unpublishedAt: true,
-  isFeatured: true,
-  featuredAt: true,
-  reviewedAt: true,
-  thumbnailObjectKey: true,
-  deletedAt: true,
-  category: { select: { isActive: true } },
-} satisfies Prisma.ComedyContentSelect;
-
-type DecisionRow = Prisma.ComedyContentGetPayload<{ select: typeof decisionSelect }>;
 
 export interface ModerationDecision {
   id: string;
@@ -88,49 +38,92 @@ export interface QueueItem {
   submitter: { id: string; name: string; role: string };
 }
 
-type QueueRow = Prisma.ComedyContentGetPayload<{ select: typeof queueSelect }>;
-
-function toQueueItem(row: QueueRow, createdAt = row.createdAt.toISOString()): QueueItem {
-  const embed = youtubeEmbed(row.platform as ComedySourcePlatform, row.externalId);
-  return {
-    id: row.id,
-    title: row.title,
-    description: row.description,
-    status: row.status,
-    platform: row.platform,
-    normalizedUrl: row.normalizedUrl,
-    embedUrl: embed.embedUrl,
-    createdAt,
-    hasThumbnail: Boolean(row.thumbnailObjectKey),
-    category: { id: row.category.id, name: row.category.name, slug: row.category.slug },
-    submitter: row.submitter,
-  };
+export interface CatalogItem {
+  id: string;
+  title: string;
+  platform: string;
+  status: ComedyContentStatus;
+  isFeatured: boolean;
+  publishedAt: string | null;
+  createdAt: string;
+  category: { id: string; name: string; slug: string };
+  submitter: { id: string; name: string; role: string };
 }
 
-function iso(value: Date | null): string | null {
+function iso(value: Date | null | undefined): string | null {
   return value ? value.toISOString() : null;
 }
 
-function toDecision(row: DecisionRow): ModerationDecision {
+async function hydratePeople(doc: MongoDoc) {
+  const db = await getMongoDb();
+  const [category, submitter] = await Promise.all([
+    db.collection<MongoDoc>('comedy_categories').findOne({ _id: doc.categoryId }),
+    db.collection<MongoDoc>('users').findOne({ _id: doc.submitterId }),
+  ]);
   return {
-    id: row.id,
-    status: row.status,
-    rejectionReason: row.rejectionReason,
-    publishedAt: iso(row.publishedAt),
-    unpublishedAt: iso(row.unpublishedAt),
-    isFeatured: row.isFeatured,
-    featuredAt: iso(row.featuredAt),
-    reviewedAt: iso(row.reviewedAt),
-    hasThumbnail: Boolean(row.thumbnailObjectKey),
+    category: {
+      id: String(category?._id ?? doc.categoryId),
+      name: String(category?.name ?? ''),
+      slug: String(category?.slug ?? ''),
+      isActive: Boolean(category?.isActive),
+    },
+    submitter: {
+      id: String(submitter?._id ?? doc.submitterId),
+      name: String(submitter?.name ?? ''),
+      role: String(submitter?.role ?? ''),
+    },
   };
 }
 
-async function lock(tx: Prisma.TransactionClient, id: string): Promise<DecisionRow> {
-  await tx.$queryRaw`SELECT "id" FROM "comedy_contents" WHERE "id" = ${id} FOR UPDATE`;
-  const row = await tx.comedyContent.findUnique({
-    where: { id },
-    select: decisionSelect,
-  });
+async function toQueueItem(doc: MongoDoc): Promise<QueueItem> {
+  const people = await hydratePeople(doc);
+  const embed = youtubeEmbed(
+    doc.platform as ComedySourcePlatform,
+    String(doc.externalId),
+  );
+  return {
+    id: String(doc._id),
+    title: String(doc.title),
+    description: String(doc.description),
+    status: doc.status as ComedyContentStatus,
+    platform: String(doc.platform),
+    normalizedUrl: String(doc.normalizedUrl),
+    embedUrl: embed.embedUrl,
+    createdAt: (doc.createdAt as Date).toISOString(),
+    hasThumbnail: Boolean(doc.thumbnailObjectKey),
+    category: {
+      id: people.category.id,
+      name: people.category.name,
+      slug: people.category.slug,
+    },
+    submitter: people.submitter,
+  };
+}
+
+function toDecision(doc: MongoDoc): ModerationDecision {
+  return {
+    id: String(doc._id),
+    status: doc.status as ComedyContentStatus,
+    rejectionReason: (doc.rejectionReason as string | null) ?? null,
+    publishedAt: iso(doc.publishedAt as Date | null),
+    unpublishedAt: iso(doc.unpublishedAt as Date | null),
+    isFeatured: Boolean(doc.isFeatured),
+    featuredAt: iso(doc.featuredAt as Date | null),
+    reviewedAt: iso(doc.reviewedAt as Date | null),
+    hasThumbnail: Boolean(doc.thumbnailObjectKey),
+  };
+}
+
+async function lock(id: string, session: ClientSession): Promise<MongoDoc> {
+  const row = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('comedy_contents')
+    .findOneAndUpdate(
+      { _id: id },
+      { $set: { updatedAt: new Date() } },
+      { returnDocument: 'after', session },
+    );
   if (!row) throw new NotFoundError(NOT_FOUND);
   if (row.deletedAt) throw new ValidationError(REMOVED);
   return row;
@@ -141,24 +134,18 @@ export class ComedyModerationRepository {
     skip: number,
     take: number,
   ): Promise<{ items: QueueItem[]; totalCount: number }> {
-    const where: Prisma.ComedyContentWhereInput = {
-      status: ComedyContentStatus.PENDING_REVIEW,
-      deletedAt: null,
-    };
-    const [rows, totalCount] = await Promise.all([
-      prisma.comedyContent.findMany({
-        where,
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        skip,
-        take,
-        select: queueSelect,
-      }),
-      prisma.comedyContent.count({ where }),
+    const where = { status: ComedyContentStatus.PENDING_REVIEW, deletedAt: null };
+    const collection = (await getMongoDb()).collection<MongoDoc>('comedy_contents');
+    const [docs, totalCount] = await Promise.all([
+      collection
+        .find(where)
+        .sort({ createdAt: 1, _id: 1 })
+        .skip(skip)
+        .limit(take)
+        .toArray(),
+      collection.countDocuments(where),
     ]);
-    return {
-      totalCount,
-      items: rows.map((row) => toQueueItem(row)),
-    };
+    return { totalCount, items: await Promise.all(docs.map(toQueueItem)) };
   }
 
   static async catalog(input: {
@@ -168,47 +155,56 @@ export class ComedyModerationRepository {
     status?: ComedyContentStatus;
     category?: string;
   }): Promise<{ items: CatalogItem[]; totalCount: number }> {
-    const where: Prisma.ComedyContentWhereInput = {
-      deletedAt: null,
-      ...(input.status ? { status: input.status } : {}),
-      ...(input.category ? { category: { slug: input.category } } : {}),
-      ...(input.q ? { title: { contains: input.q, mode: 'insensitive' } } : {}),
-    };
-    const [rows, totalCount] = await Promise.all([
-      prisma.comedyContent.findMany({
-        where,
-        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-        skip: input.skip,
-        take: input.take,
-        select: catalogSelect,
-      }),
-      prisma.comedyContent.count({ where }),
+    const where: Record<string, unknown> = { deletedAt: null };
+    if (input.status) where.status = input.status;
+    if (input.q) where.title = { $regex: escapeRegex(input.q), $options: 'i' };
+    if (input.category) {
+      const category = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('comedy_categories')
+        .findOne({ slug: input.category });
+      where.categoryId = category ? String(category._id) : '__missing__';
+    }
+    const collection = (await getMongoDb()).collection<MongoDoc>('comedy_contents');
+    const [docs, totalCount] = await Promise.all([
+      collection
+        .find(where)
+        .sort({ createdAt: -1, _id: 1 })
+        .skip(input.skip)
+        .limit(input.take)
+        .toArray(),
+      collection.countDocuments(where),
     ]);
-    return {
-      totalCount,
-      items: rows.map((row) => ({
-        id: row.id,
-        title: row.title,
-        platform: row.platform,
-        status: row.status,
-        isFeatured: row.isFeatured,
-        publishedAt: iso(row.publishedAt),
-        createdAt: row.createdAt.toISOString(),
-        category: {
-          id: row.category.id,
-          name: row.category.name,
-          slug: row.category.slug,
-        },
-        submitter: row.submitter,
-      })),
-    };
+    const items = await Promise.all(
+      docs.map(async (row) => {
+        const people = await hydratePeople(row);
+        return {
+          id: String(row._id),
+          title: String(row.title),
+          platform: String(row.platform),
+          status: row.status as ComedyContentStatus,
+          isFeatured: Boolean(row.isFeatured),
+          publishedAt: iso(row.publishedAt as Date | null),
+          createdAt: (row.createdAt as Date).toISOString(),
+          category: {
+            id: people.category.id,
+            name: people.category.name,
+            slug: people.category.slug,
+          },
+          submitter: people.submitter,
+        };
+      }),
+    );
+    return { totalCount, items };
   }
 
   static async review(id: string): Promise<QueueItem> {
-    const row = await prisma.comedyContent.findUnique({
-      where: { id },
-      select: queueSelect,
-    });
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('comedy_contents')
+      .findOne({ _id: id });
     if (!row || row.deletedAt) throw new NotFoundError(NOT_FOUND);
     return toQueueItem(row);
   }
@@ -218,42 +214,43 @@ export class ComedyModerationRepository {
     skip: number,
     take: number,
   ): Promise<{ items: Array<Record<string, unknown>>; totalCount: number }> {
-    const exists = await prisma.comedyContent.findUnique({
-      where: { id },
-      select: { id: true },
-    });
+    const exists = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('comedy_contents')
+      .findOne({ _id: id });
     if (!exists) throw new NotFoundError(NOT_FOUND);
-    const where = { contentId: id };
+    const collection = (await getMongoDb()).collection<MongoDoc>(
+      'comedy_moderation_events',
+    );
     const [rows, totalCount] = await Promise.all([
-      prisma.comedyModerationEvent.findMany({
-        where,
-        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        skip,
-        take,
-        select: {
-          id: true,
-          action: true,
-          reason: true,
-          previousStatus: true,
-          newStatus: true,
-          createdAt: true,
-          actor: { select: { id: true, name: true } },
-        },
-      }),
-      prisma.comedyModerationEvent.count({ where }),
+      collection
+        .find({ contentId: id })
+        .sort({ createdAt: 1, _id: 1 })
+        .skip(skip)
+        .limit(take)
+        .toArray(),
+      collection.countDocuments({ contentId: id }),
     ]);
-    return {
-      totalCount,
-      items: rows.map((row) => ({
-        id: row.id,
-        action: row.action,
-        reason: row.reason,
-        previousStatus: row.previousStatus,
-        newStatus: row.newStatus,
-        createdAt: row.createdAt.toISOString(),
-        actor: row.actor,
-      })),
-    };
+    const items = await Promise.all(
+      rows.map(async (row) => {
+        const actor = await (
+          await getMongoDb()
+        )
+          .collection<MongoDoc>('users')
+          .findOne({ _id: row.actorId });
+        return {
+          id: String(row._id),
+          action: row.action,
+          reason: row.reason ?? null,
+          previousStatus: row.previousStatus ?? null,
+          newStatus: row.newStatus ?? null,
+          createdAt: (row.createdAt as Date).toISOString(),
+          actor: { id: String(row.actorId), name: String(actor?.name ?? '') },
+        };
+      }),
+    );
+    return { totalCount, items };
   }
 
   static approve(
@@ -268,13 +265,9 @@ export class ComedyModerationRepository {
       return {
         action: 'APPROVE',
         reason: note ?? null,
-        previousStatus: row.status,
+        previousStatus: row.status as ComedyContentStatus,
         newStatus: ComedyContentStatus.APPROVED,
-        data: {
-          status: ComedyContentStatus.APPROVED,
-          reviewedById: actorId,
-          reviewedAt,
-        },
+        data: { status: ComedyContentStatus.APPROVED, reviewedById: actorId, reviewedAt },
       };
     });
   }
@@ -291,7 +284,7 @@ export class ComedyModerationRepository {
       return {
         action: 'REJECT',
         reason,
-        previousStatus: row.status,
+        previousStatus: row.status as ComedyContentStatus,
         newStatus: ComedyContentStatus.REJECTED,
         data: {
           status: ComedyContentStatus.REJECTED,
@@ -314,11 +307,11 @@ export class ComedyModerationRepository {
       return {
         action: 'PUBLISH',
         reason: null,
-        previousStatus: row.status,
+        previousStatus: row.status as ComedyContentStatus,
         newStatus: ComedyContentStatus.PUBLISHED,
         data: {
           status: ComedyContentStatus.PUBLISHED,
-          publishedAt: row.publishedAt ?? new Date(),
+          publishedAt: (row.publishedAt as Date | null) ?? new Date(),
         },
       };
     });
@@ -330,7 +323,7 @@ export class ComedyModerationRepository {
       return {
         action: 'UNPUBLISH',
         reason: null,
-        previousStatus: row.status,
+        previousStatus: row.status as ComedyContentStatus,
         newStatus: ComedyContentStatus.UNPUBLISHED,
         data: {
           status: ComedyContentStatus.UNPUBLISHED,
@@ -343,10 +336,15 @@ export class ComedyModerationRepository {
   }
 
   static feature(id: string, actorId: string): Promise<ModerationDecision> {
-    return this.transition(id, actorId, (row) => {
+    return this.transition(id, actorId, async (row) => {
+      const category = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('comedy_categories')
+        .findOne({ _id: row.categoryId });
       if (
         row.status !== ComedyContentStatus.PUBLISHED ||
-        !row.category.isActive ||
+        !category?.isActive ||
         row.isFeatured
       ) {
         throw new ConflictError(ILLEGAL);
@@ -354,37 +352,45 @@ export class ComedyModerationRepository {
       return {
         action: 'FEATURE',
         reason: null,
-        previousStatus: row.status,
-        newStatus: row.status,
+        previousStatus: row.status as ComedyContentStatus,
+        newStatus: row.status as ComedyContentStatus,
         data: { isFeatured: true, featuredAt: new Date() },
       };
     });
   }
 
   static async remove(id: string, actorId: string): Promise<ModerationDecision> {
-    return prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT "id" FROM "comedy_contents" WHERE "id" = ${id} FOR UPDATE`;
-      const row = await tx.comedyContent.findUnique({
-        where: { id },
-        select: decisionSelect,
-      });
-      if (!row || row.deletedAt) throw new NotFoundError(NOT_FOUND);
-      const updated = await tx.comedyContent.update({
-        where: { id },
-        data: { deletedAt: new Date(), deletedById: actorId },
-        select: decisionSelect,
-      });
-      await tx.comedyModerationEvent.create({
-        data: {
-          contentId: id,
-          actorId,
-          action: 'REMOVE',
-          previousStatus: row.status,
-          newStatus: row.status,
-          reason: null,
-        },
-      });
-      return toDecision(updated);
+    return withMongoTransaction(async (session) => {
+      const row = await lock(id, session);
+      const updated = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('comedy_contents')
+        .findOneAndUpdate(
+          { _id: id },
+          {
+            $set: { deletedAt: new Date(), deletedById: actorId, updatedAt: new Date() },
+          },
+          { returnDocument: 'after', session },
+        );
+      await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('comedy_moderation_events')
+        .insertOne(
+          {
+            _id: randomUUID(),
+            contentId: id,
+            actorId,
+            action: 'REMOVE',
+            previousStatus: row.status,
+            newStatus: row.status,
+            reason: null,
+            createdAt: new Date(),
+          },
+          { session },
+        );
+      return toDecision(updated!);
     });
   }
 
@@ -396,8 +402,8 @@ export class ComedyModerationRepository {
       return {
         action: 'UNFEATURE',
         reason: null,
-        previousStatus: row.status,
-        newStatus: row.status,
+        previousStatus: row.status as ComedyContentStatus,
+        newStatus: row.status as ComedyContentStatus,
         data: { isFeatured: false, featuredAt: null },
       };
     });
@@ -406,33 +412,57 @@ export class ComedyModerationRepository {
   private static async transition(
     id: string,
     actorId: string,
-    decide: (row: DecisionRow) => {
-      action: string;
-      reason: string | null;
-      previousStatus: ComedyContentStatus;
-      newStatus: ComedyContentStatus;
-      data: Prisma.ComedyContentUncheckedUpdateInput;
-    },
+    decide: (row: MongoDoc) =>
+      | {
+          action: string;
+          reason: string | null;
+          previousStatus: ComedyContentStatus;
+          newStatus: ComedyContentStatus;
+          data: Prisma.ComedyContentUncheckedUpdateInput | Record<string, unknown>;
+        }
+      | Promise<{
+          action: string;
+          reason: string | null;
+          previousStatus: ComedyContentStatus;
+          newStatus: ComedyContentStatus;
+          data: Prisma.ComedyContentUncheckedUpdateInput | Record<string, unknown>;
+        }>,
   ): Promise<ModerationDecision> {
-    return prisma.$transaction(async (tx) => {
-      const current = await lock(tx, id);
-      const decision = decide(current);
-      const updated = await tx.comedyContent.update({
-        where: { id },
-        data: decision.data,
-        select: decisionSelect,
-      });
-      await tx.comedyModerationEvent.create({
-        data: {
-          contentId: id,
-          actorId,
-          action: decision.action,
-          reason: decision.reason,
-          previousStatus: decision.previousStatus,
-          newStatus: decision.newStatus,
-        },
-      });
-      return toDecision(updated);
+    return withMongoTransaction(async (session) => {
+      const current = await lock(id, session);
+      const decision = await decide(current);
+      const updated = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('comedy_contents')
+        .findOneAndUpdate(
+          { _id: id },
+          {
+            $set: {
+              ...(decision.data as Record<string, unknown>),
+              updatedAt: new Date(),
+            },
+          },
+          { returnDocument: 'after', session },
+        );
+      await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('comedy_moderation_events')
+        .insertOne(
+          {
+            _id: randomUUID(),
+            contentId: id,
+            actorId,
+            action: decision.action,
+            reason: decision.reason,
+            previousStatus: decision.previousStatus,
+            newStatus: decision.newStatus,
+            createdAt: new Date(),
+          },
+          { session },
+        );
+      return toDecision(updated!);
     });
   }
 }

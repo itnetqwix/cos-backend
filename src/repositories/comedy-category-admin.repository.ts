@@ -1,6 +1,8 @@
-import { Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
-import { publicComedyWhere } from './comedy-public.repository.js';
+import { randomUUID } from 'node:crypto';
+import { ComedyContentStatus } from '@prisma/client';
+import { CASE_INSENSITIVE_COLLATION, getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
 import { ConflictError, NotFoundError } from '../utils/response.js';
 import {
   CreateComedyCategoryBody,
@@ -23,18 +25,15 @@ export interface AdminComedyCategory {
   publishedCount: number;
 }
 
-function isUniqueConflict(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
-}
-
 async function assertUniqueName(name: string, exceptId?: string): Promise<void> {
-  const existing = await prisma.comedyCategory.findFirst({
-    where: {
-      name: { equals: name, mode: 'insensitive' },
-      ...(exceptId ? { id: { not: exceptId } } : {}),
-    },
-    select: { id: true },
-  });
+  const existing = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('comedy_categories')
+    .findOne(
+      { name, ...(exceptId ? { _id: { $ne: exceptId } } : {}) },
+      { collation: CASE_INSENSITIVE_COLLATION },
+    );
   if (existing) throw new ConflictError(DUPLICATE_NAME);
 }
 
@@ -57,107 +56,152 @@ function view(row: {
   };
 }
 
+async function counts(categoryId: string) {
+  const db = await getMongoDb();
+  const [contentCount, publishedCount] = await Promise.all([
+    db
+      .collection<MongoDoc>('comedy_contents')
+      .countDocuments({ categoryId, deletedAt: null }),
+    db.collection<MongoDoc>('comedy_contents').countDocuments({
+      categoryId,
+      status: ComedyContentStatus.PUBLISHED,
+      deletedAt: null,
+    }),
+  ]);
+  return { contentCount, publishedCount };
+}
+
 export class ComedyCategoryAdminRepository {
-  static async list(skip: number, take: number): Promise<{ items: AdminComedyCategory[]; totalCount: number }> {
+  static async list(
+    skip: number,
+    take: number,
+  ): Promise<{ items: AdminComedyCategory[]; totalCount: number }> {
+    const collection = (await getMongoDb()).collection<MongoDoc>('comedy_categories');
     const [rows, totalCount] = await Promise.all([
-      prisma.comedyCategory.findMany({
-        orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-        skip,
-        take,
-        select: {
-          id: true,
-          name: true,
-          slug: true,
-          description: true,
-          sortOrder: true,
-          isActive: true,
-          createdAt: true,
-          updatedAt: true,
-          _count: { select: { content: { where: { deletedAt: null } } } },
-        },
-      }),
-      prisma.comedyCategory.count(),
+      collection
+        .find({})
+        .sort({ sortOrder: 1, name: 1 })
+        .skip(skip)
+        .limit(take)
+        .toArray(),
+      collection.countDocuments({}),
     ]);
-    const published = rows.length
-      ? await prisma.comedyContent.groupBy({
-          by: ['categoryId'],
-          where: { ...publicComedyWhere, categoryId: { in: rows.map((row) => row.id) } },
-          _count: { _all: true },
-        })
-      : [];
-    const publishedById = new Map(published.map((row) => [row.categoryId, row._count._all]));
-    return {
-      totalCount,
-      items: rows.map((row) =>
+    const items = await Promise.all(
+      rows.map(async (row) =>
         view({
-          id: row.id,
-          name: row.name,
-          slug: row.slug,
-          description: row.description,
-          sortOrder: row.sortOrder,
-          isActive: row.isActive,
-          createdAt: row.createdAt,
-          updatedAt: row.updatedAt,
-          contentCount: row._count.content,
-          publishedCount: publishedById.get(row.id) ?? 0,
+          id: String(row._id),
+          name: String(row.name),
+          slug: String(row.slug),
+          description: (row.description as string | null) ?? null,
+          sortOrder: Number(row.sortOrder ?? 0),
+          isActive: Boolean(row.isActive),
+          createdAt: row.createdAt as Date,
+          updatedAt: row.updatedAt as Date,
+          ...(await counts(String(row._id))),
         }),
       ),
-    };
+    );
+    return { totalCount, items };
   }
 
   static async create(input: CreateComedyCategoryBody): Promise<AdminComedyCategory> {
     await assertUniqueName(input.name);
+    const now = new Date();
+    const doc = {
+      _id: randomUUID(),
+      name: input.name,
+      slug: input.slug,
+      description: input.description ?? null,
+      sortOrder: input.sortOrder ?? 0,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    };
     try {
-      const row = await prisma.comedyCategory.create({
-        data: {
-          name: input.name,
-          slug: input.slug,
-          description: input.description ?? null,
-          sortOrder: input.sortOrder ?? 0,
-          isActive: true,
-        },
-      });
-      return view({ ...row, contentCount: 0, publishedCount: 0 });
+      await (await getMongoDb()).collection<MongoDoc>('comedy_categories').insertOne(doc);
     } catch (error) {
-      if (isUniqueConflict(error)) throw new ConflictError(DUPLICATE_SLUG);
+      if (isDuplicateKeyError(error)) throw new ConflictError(DUPLICATE_SLUG);
       throw error;
     }
+    return view({ ...doc, id: doc._id, contentCount: 0, publishedCount: 0 });
   }
 
-  static async update(id: string, input: UpdateComedyCategoryBody): Promise<AdminComedyCategory> {
-    const current = await prisma.comedyCategory.findUnique({ where: { id }, select: { id: true } });
+  static async update(
+    id: string,
+    input: UpdateComedyCategoryBody,
+  ): Promise<AdminComedyCategory> {
+    const current = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('comedy_categories')
+      .findOne({ _id: id });
     if (!current) throw new NotFoundError('Category not found');
     if (input.name) await assertUniqueName(input.name, id);
     try {
-      const row = await prisma.comedyCategory.update({
-        where: { id },
-        data: {
-          ...(input.name !== undefined ? { name: input.name } : {}),
-          ...(input.slug !== undefined ? { slug: input.slug } : {}),
-          ...(input.description !== undefined ? { description: input.description } : {}),
-          ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
-        },
+      const row = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('comedy_categories')
+        .findOneAndUpdate(
+          { _id: id },
+          {
+            $set: {
+              ...(input.name !== undefined ? { name: input.name } : {}),
+              ...(input.slug !== undefined ? { slug: input.slug } : {}),
+              ...(input.description !== undefined
+                ? { description: input.description }
+                : {}),
+              ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
+              updatedAt: new Date(),
+            },
+          },
+          { returnDocument: 'after' },
+        );
+      return view({
+        id,
+        name: String(row!.name),
+        slug: String(row!.slug),
+        description: (row!.description as string | null) ?? null,
+        sortOrder: Number(row!.sortOrder ?? 0),
+        isActive: Boolean(row!.isActive),
+        createdAt: row!.createdAt as Date,
+        updatedAt: row!.updatedAt as Date,
+        contentCount: 0,
+        publishedCount: 0,
       });
-      return view({ ...row, contentCount: 0, publishedCount: 0 });
     } catch (error) {
-      if (isUniqueConflict(error)) throw new ConflictError(DUPLICATE_SLUG);
+      if (isDuplicateKeyError(error)) throw new ConflictError(DUPLICATE_SLUG);
       throw error;
     }
   }
 
   static async setStatus(id: string, isActive: boolean): Promise<AdminComedyCategory> {
-    const current = await prisma.comedyCategory.findUnique({
-      where: { id },
-      select: { id: true, _count: { select: { content: true } } },
-    });
+    const current = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('comedy_categories')
+      .findOne({ _id: id });
     if (!current) throw new NotFoundError('Category not found');
-    const row = await prisma.comedyCategory.update({
-      where: { id },
-      data: { isActive },
-    });
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('comedy_categories')
+      .findOneAndUpdate(
+        { _id: id },
+        { $set: { isActive, updatedAt: new Date() } },
+        { returnDocument: 'after' },
+      );
+    const tally = await counts(id);
     return view({
-      ...row,
-      contentCount: current._count.content,
+      id,
+      name: String(row!.name),
+      slug: String(row!.slug),
+      description: (row!.description as string | null) ?? null,
+      sortOrder: Number(row!.sortOrder ?? 0),
+      isActive: Boolean(row!.isActive),
+      createdAt: row!.createdAt as Date,
+      updatedAt: row!.updatedAt as Date,
+      contentCount: tally.contentCount,
       publishedCount: 0,
     });
   }

@@ -1,21 +1,48 @@
-import { Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { randomUUID } from 'node:crypto';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
+import { ConflictError, ForbiddenError } from '../utils/response.js';
 
-const messageSelect = {
-  id: true,
-  friendshipId: true,
-  senderId: true,
-  body: true,
-  attachmentKey: true,
-  attachmentKind: true,
-  attachmentMime: true,
-  attachmentBytes: true,
-  createdAt: true,
-} satisfies Prisma.ChatMessageSelect;
+export type ChatMessageRecord = {
+  id: string;
+  friendshipId: string;
+  senderId: string;
+  body: string | null;
+  attachmentKey: string | null;
+  attachmentKind: 'IMAGE' | 'VIDEO' | null;
+  attachmentMime: string | null;
+  attachmentBytes: number | null;
+  createdAt: Date;
+};
 
-export type ChatMessageRecord = Prisma.ChatMessageGetPayload<{
-  select: typeof messageSelect;
-}>;
+function toRecord(doc: MongoDoc): ChatMessageRecord {
+  return {
+    id: String(doc._id),
+    friendshipId: String(doc.friendshipId),
+    senderId: String(doc.senderId),
+    body: (doc.body as string | null) ?? null,
+    attachmentKey: (doc.attachmentKey as string | null) ?? null,
+    attachmentKind: (doc.attachmentKind as ChatMessageRecord['attachmentKind']) ?? null,
+    attachmentMime: (doc.attachmentMime as string | null) ?? null,
+    attachmentBytes: (doc.attachmentBytes as number | null) ?? null,
+    createdAt: doc.createdAt as Date,
+  };
+}
+
+async function assertParticipant(friendshipId: string, userId: string): Promise<void> {
+  const friendship = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('friendships')
+    .findOne({ _id: friendshipId });
+  if (!friendship || friendship.status !== 'ACCEPTED') {
+    throw new ConflictError('Chat is only available for accepted friendships');
+  }
+  if (userId !== friendship.userLowId && userId !== friendship.userHighId) {
+    throw new ForbiddenError('Only friendship participants can use this chat');
+  }
+}
 
 export class ChatRepository {
   static async createMessage(data: {
@@ -27,7 +54,15 @@ export class ChatRepository {
     attachmentMime: string | null;
     attachmentBytes: number | null;
   }): Promise<ChatMessageRecord> {
-    return prisma.chatMessage.create({ data, select: messageSelect });
+    await assertParticipant(data.friendshipId, data.senderId);
+    const doc = { _id: randomUUID(), ...data, createdAt: new Date() };
+    try {
+      await (await getMongoDb()).collection<MongoDoc>('chat_messages').insertOne(doc);
+    } catch (error) {
+      if (isDuplicateKeyError(error)) throw new ConflictError('Attachment already used');
+      throw error;
+    }
+    return toRecord(doc);
   }
 
   static async listMessages(
@@ -35,49 +70,51 @@ export class ChatRepository {
     before: Date | null,
     take: number,
   ): Promise<ChatMessageRecord[]> {
-    return prisma.chatMessage.findMany({
-      where: {
+    const docs = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('chat_messages')
+      .find({
         friendshipId,
-        ...(before ? { createdAt: { lt: before } } : {}),
-      },
-      select: messageSelect,
-      orderBy: { createdAt: 'desc' },
-      take,
-    });
+        ...(before ? { createdAt: { $lt: before } } : {}),
+      })
+      .sort({ createdAt: -1 })
+      .limit(take)
+      .toArray();
+    return docs.map(toRecord);
   }
 
   static async latestMessage(friendshipId: string): Promise<ChatMessageRecord | null> {
-    return prisma.chatMessage.findFirst({
-      where: { friendshipId },
-      select: messageSelect,
-      orderBy: { createdAt: 'desc' },
-    });
+    const doc = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('chat_messages')
+      .find({ friendshipId })
+      .sort({ createdAt: -1 })
+      .limit(1)
+      .next();
+    return doc ? toRecord(doc) : null;
   }
 
-  /**
-   * Messages from the other creator newer than lastReadAt.
-   * A null cursor counts every message they sent.
-   */
   static async countUnread(
     friendshipId: string,
     userId: string,
     lastReadAt: Date | null,
   ): Promise<number> {
-    return prisma.chatMessage.count({
-      where: {
-        friendshipId,
-        senderId: { not: userId },
-        ...(lastReadAt ? { createdAt: { gt: lastReadAt } } : {}),
-      },
+    return (await getMongoDb()).collection<MongoDoc>('chat_messages').countDocuments({
+      friendshipId,
+      senderId: { $ne: userId },
+      ...(lastReadAt ? { createdAt: { $gt: lastReadAt } } : {}),
     });
   }
 
   static async getRead(friendshipId: string, userId: string): Promise<Date | null> {
-    const row = await prisma.chatRead.findUnique({
-      where: { friendshipId_userId: { friendshipId, userId } },
-      select: { lastReadAt: true },
-    });
-    return row?.lastReadAt ?? null;
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('chat_reads')
+      .findOne({ friendshipId, userId });
+    return (row?.lastReadAt as Date | undefined) ?? null;
   }
 
   static async markRead(
@@ -85,12 +122,15 @@ export class ChatRepository {
     userId: string,
     lastReadAt: Date,
   ): Promise<Date> {
-    const row = await prisma.chatRead.upsert({
-      where: { friendshipId_userId: { friendshipId, userId } },
-      create: { friendshipId, userId, lastReadAt },
-      update: { lastReadAt },
-      select: { lastReadAt: true },
-    });
-    return row.lastReadAt;
+    await assertParticipant(friendshipId, userId);
+    await (await getMongoDb()).collection<MongoDoc>('chat_reads').updateOne(
+      { friendshipId, userId },
+      {
+        $set: { lastReadAt },
+        $setOnInsert: { _id: randomUUID(), friendshipId, userId },
+      },
+      { upsert: true },
+    );
+    return lastReadAt;
   }
 }

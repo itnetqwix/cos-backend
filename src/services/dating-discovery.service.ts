@@ -107,7 +107,7 @@ export function preferenceScore(
     score += DISCOVER_SCORE.intention;
   if (
     preferences.cannabisHabitsFilter.length === 0 ||
-    candidate.consumptionHabits.some((habit) =>
+    candidate.consumptionHabits.some((habit: string) =>
       preferences.cannabisHabitsFilter.includes(habit),
     )
   ) {

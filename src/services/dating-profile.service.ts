@@ -410,7 +410,11 @@ export class DatingProfileService {
       if (profile.statedAge != null) assertStatedAge(profile.statedAge);
       else if (profile.birthDate) assertLegalAge(profile.birthDate);
       else throw new ValidationError('Enter your age');
-      if (!profile.photos.some((photo) => !isDatingVideoObjectKey(photo.objectKey))) {
+      if (
+        !profile.photos.some(
+          (photo: { objectKey: string }) => !isDatingVideoObjectKey(photo.objectKey),
+        )
+      ) {
         throw new ValidationError('Add a photo before activating your dating profile');
       }
     }

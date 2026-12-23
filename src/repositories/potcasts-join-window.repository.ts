@@ -1,70 +1,112 @@
-import { Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
-
-function isUnique(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
-}
+import { randomUUID } from 'node:crypto';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
+import { potCol, userBrief } from './potcasts-mongo.js';
 
 export class PotcastsJoinWindowRepository {
-  static listDue(earliest: Date, readyAt: Date) {
-    return prisma.potcastsEpisode.findMany({
-      where: {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  static async listDue(earliest: Date, readyAt: Date): Promise<any[]> {
+    const episodes = await (
+      await potCol('potcasts_episodes')
+    )
+      .find({
         status: 'SCHEDULED',
-        scheduledAt: { gte: earliest, lte: readyAt },
-      },
-      select: {
-        id: true,
-        title: true,
-        scheduledAt: true,
-        status: true,
-        hostUserId: true,
-        host: { select: { id: true, email: true, name: true } },
-        liveSession: { select: { status: true } },
-        hostJoinRequests: {
-          where: { status: 'APPROVED' },
-          select: {
-            hostIdentity: {
-              select: {
-                userId: true,
-                displayName: true,
-                contactEmail: true,
-                user: { select: { id: true, email: true, name: true } },
-              },
-            },
-            invitation: {
-              select: {
-                acceptedAt: true,
-                revokedAt: true,
-                inviteEmail: true,
-                boundUserId: true,
-              },
-            },
-          },
-        },
-        joinRequests: {
-          where: { status: 'APPROVED' },
-          select: {
-            guestIdentity: {
-              select: {
-                userId: true,
-                displayName: true,
-                contactEmail: true,
-                user: { select: { id: true, email: true, name: true } },
-              },
-            },
-            invitation: {
-              select: {
-                acceptedAt: true,
-                revokedAt: true,
-                inviteEmail: true,
-                boundUserId: true,
-              },
-            },
-          },
-        },
-      },
-      take: 100,
-    });
+        scheduledAt: { $gte: earliest, $lte: readyAt },
+      })
+      .limit(100)
+      .toArray();
+    return Promise.all(
+      episodes.map(async (episode) => {
+        const [host, liveSession, hostJoinRequests, joinRequests] = await Promise.all([
+          userBrief(episode.hostUserId as string | null),
+          (await potCol('potcasts_live_sessions')).findOne({ episodeId: episode._id }),
+          (await potCol('potcasts_host_join_requests'))
+            .find({ episodeId: episode._id, status: 'APPROVED' })
+            .toArray(),
+          (await potCol('potcasts_join_requests'))
+            .find({ episodeId: episode._id, status: 'APPROVED' })
+            .toArray(),
+        ]);
+        return {
+          id: String(episode._id),
+          title: episode.title,
+          scheduledAt: episode.scheduledAt,
+          status: episode.status,
+          hostUserId: episode.hostUserId ?? null,
+          host,
+          liveSession: liveSession ? { status: liveSession.status } : null,
+          hostJoinRequests: await Promise.all(
+            hostJoinRequests.map(async (row) => {
+              const identity = row.hostIdentityId
+                ? await (
+                    await potCol('potcasts_host_identities')
+                  ).findOne({
+                    _id: row.hostIdentityId,
+                  })
+                : null;
+              const invitation = row.invitationId
+                ? await (
+                    await potCol('potcasts_host_invitations')
+                  ).findOne({
+                    _id: row.invitationId,
+                  })
+                : null;
+              return {
+                hostIdentity: identity
+                  ? {
+                      userId: identity.userId ?? null,
+                      displayName: identity.displayName,
+                      contactEmail: identity.contactEmail,
+                      user: await userBrief(identity.userId as string | null),
+                    }
+                  : null,
+                invitation: invitation
+                  ? {
+                      acceptedAt: invitation.acceptedAt ?? null,
+                      revokedAt: invitation.revokedAt ?? null,
+                      inviteEmail: invitation.inviteEmail ?? null,
+                      boundUserId: invitation.boundUserId ?? null,
+                    }
+                  : null,
+              };
+            }),
+          ),
+          joinRequests: await Promise.all(
+            joinRequests.map(async (row) => {
+              const identity = row.guestIdentityId
+                ? await (
+                    await potCol('potcasts_guest_identities')
+                  ).findOne({
+                    _id: row.guestIdentityId,
+                  })
+                : null;
+              const invitation = row.invitationId
+                ? await (
+                    await potCol('potcasts_invitations')
+                  ).findOne({ _id: row.invitationId })
+                : null;
+              return {
+                guestIdentity: identity
+                  ? {
+                      userId: identity.userId ?? null,
+                      displayName: identity.displayName,
+                      contactEmail: identity.contactEmail,
+                      user: await userBrief(identity.userId as string | null),
+                    }
+                  : null,
+                invitation: invitation
+                  ? {
+                      acceptedAt: invitation.acceptedAt ?? null,
+                      revokedAt: invitation.revokedAt ?? null,
+                      inviteEmail: invitation.inviteEmail ?? null,
+                      boundUserId: invitation.boundUserId ?? null,
+                    }
+                  : null,
+              };
+            }),
+          ),
+        };
+      }),
+    );
   }
 
   static async claim(input: {
@@ -75,21 +117,28 @@ export class PotcastsJoinWindowRepository {
     kind: string;
   }): Promise<boolean> {
     try {
-      await prisma.potcastsDeliveryClaim.create({ data: input });
+      await (
+        await potCol('potcasts_delivery_claims')
+      ).insertOne({
+        _id: randomUUID(),
+        ...input,
+        createdAt: new Date(),
+      });
       return true;
     } catch (error) {
-      if (isUnique(error)) return false;
+      if (isDuplicateKeyError(error)) return false;
       throw error;
     }
   }
 
-  static release(input: {
+  static async release(input: {
     episodeId: string;
     seat: 'HOST' | 'GUEST';
     channel: 'EMAIL' | 'IN_APP';
     recipientKey: string;
     kind: string;
   }) {
-    return prisma.potcastsDeliveryClaim.deleteMany({ where: input });
+    const result = await (await potCol('potcasts_delivery_claims')).deleteMany(input);
+    return { count: result.deletedCount };
   }
 }

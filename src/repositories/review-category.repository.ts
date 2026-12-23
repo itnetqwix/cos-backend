@@ -1,10 +1,13 @@
-import { prisma } from '../config/database.js';
+import { randomUUID } from 'node:crypto';
 import {
-  Prisma,
   type ReviewCategory,
   type ReviewCategoryProposal,
   CategoryProposalStatus,
 } from '@prisma/client';
+import { CASE_INSENSITIVE_COLLATION, getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
+import { escapeRegex } from '../utils/mongo-doc.js';
+import { withMongoTransaction } from '../utils/mongo-tx.js';
 import { NotFoundError, ValidationError } from '../utils/response.js';
 
 export interface CreateCategoryData {
@@ -32,222 +35,290 @@ export interface CreateProposalData {
   proposerId: string;
 }
 
+function asCategory(doc: MongoDoc): ReviewCategory {
+  const { _id, ...rest } = doc;
+  return { id: String(_id), ...rest } as unknown as ReviewCategory;
+}
+
+async function userBrief(id: string | null | undefined) {
+  if (!id) return null;
+  const row = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('users')
+    .findOne({ _id: id });
+  return row
+    ? { id: String(row._id), name: String(row.name), email: String(row.email) }
+    : null;
+}
+
 export class ReviewCategoryRepository {
   static async listActive(): Promise<ReviewCategory[]> {
-    return prisma.reviewCategory.findMany({
-      where: { isActive: true },
-      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
-    });
+    const rows = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_categories')
+      .find({ isActive: true })
+      .sort({ sortOrder: 1, _id: 1 })
+      .toArray();
+    return rows.map(asCategory);
   }
 
   static async findById(id: string) {
-    return prisma.reviewCategory.findUnique({
-      where: { id },
-      include: {
-        mergedInto: { select: { id: true, name: true, slug: true } },
-        _count: { select: { scores: true } },
-      },
-    });
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_categories')
+      .findOne({ _id: id });
+    if (!row) return null;
+    const merged = row.mergedIntoId
+      ? await (
+          await getMongoDb()
+        )
+          .collection<MongoDoc>('review_categories')
+          .findOne({ _id: row.mergedIntoId })
+      : null;
+    const scores = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_category_scores')
+      .countDocuments({ categoryId: id });
+    return {
+      ...asCategory(row),
+      mergedInto: merged
+        ? { id: String(merged._id), name: merged.name, slug: merged.slug }
+        : null,
+      _count: { scores },
+    };
   }
 
   static async findBySlug(slug: string): Promise<ReviewCategory | null> {
-    return prisma.reviewCategory.findUnique({
-      where: { slug },
-    });
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_categories')
+      .findOne({ slug });
+    return row ? asCategory(row) : null;
   }
 
   static async findByName(name: string): Promise<ReviewCategory | null> {
-    return prisma.reviewCategory.findFirst({
-      where: { name: { equals: name.trim(), mode: 'insensitive' } },
-    });
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_categories')
+      .findOne({ name: name.trim() }, { collation: CASE_INSENSITIVE_COLLATION });
+    return row ? asCategory(row) : null;
   }
 
   static async listAdmin(options?: { includeInactive?: boolean; search?: string }) {
-    const where: Prisma.ReviewCategoryWhereInput = {};
-    if (!options?.includeInactive) {
-      where.isActive = true;
-    }
+    const where: Record<string, unknown> = {};
+    if (!options?.includeInactive) where.isActive = true;
     if (options?.search?.trim()) {
-      const q = options.search.trim();
-      where.OR = [
-        { name: { contains: q, mode: 'insensitive' } },
-        { description: { contains: q, mode: 'insensitive' } },
-        { slug: { contains: q, mode: 'insensitive' } },
-      ];
+      const regex = { $regex: escapeRegex(options.search.trim()), $options: 'i' };
+      where.$or = [{ name: regex }, { description: regex }, { slug: regex }];
     }
-
-    return prisma.reviewCategory.findMany({
-      where,
-      orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
-      include: {
-        mergedInto: { select: { id: true, name: true, slug: true } },
-        _count: { select: { scores: true } },
-      },
-    });
+    const rows = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_categories')
+      .find(where)
+      .sort({ sortOrder: 1, _id: 1 })
+      .toArray();
+    return Promise.all(rows.map((row) => this.findById(String(row._id))));
   }
 
   static async create(data: CreateCategoryData): Promise<ReviewCategory> {
-    return prisma.reviewCategory.create({
-      data: {
-        name: data.name.trim(),
-        slug: data.slug.trim(),
-        description: data.description?.trim() ?? null,
-        defaultWeight: data.defaultWeight ?? 1.0,
-        sortOrder: data.sortOrder ?? 0,
-        isActive: data.isActive ?? true,
-      },
-    });
+    const now = new Date();
+    const doc = {
+      _id: randomUUID(),
+      name: data.name.trim(),
+      slug: data.slug.trim(),
+      description: data.description?.trim() ?? null,
+      defaultWeight: data.defaultWeight ?? 1.0,
+      sortOrder: data.sortOrder ?? 0,
+      isActive: data.isActive ?? true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await (await getMongoDb()).collection<MongoDoc>('review_categories').insertOne(doc);
+    return asCategory(doc);
   }
 
   static async update(id: string, data: UpdateCategoryData): Promise<ReviewCategory> {
-    return prisma.reviewCategory.update({
-      where: { id },
-      data: {
-        ...(data.name !== undefined ? { name: data.name.trim() } : {}),
-        ...(data.slug !== undefined ? { slug: data.slug.trim() } : {}),
-        ...(data.description !== undefined
-          ? { description: data.description?.trim() ?? null }
-          : {}),
-        ...(data.defaultWeight !== undefined
-          ? { defaultWeight: data.defaultWeight }
-          : {}),
-        ...(data.sortOrder !== undefined ? { sortOrder: data.sortOrder } : {}),
-        ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
-        ...(data.mergedIntoId !== undefined ? { mergedIntoId: data.mergedIntoId } : {}),
-      },
-    });
+    const patch: Record<string, unknown> = { updatedAt: new Date() };
+    if (data.name !== undefined) patch.name = data.name.trim();
+    if (data.slug !== undefined) patch.slug = data.slug.trim();
+    if (data.description !== undefined)
+      patch.description = data.description?.trim() ?? null;
+    if (data.defaultWeight !== undefined) patch.defaultWeight = data.defaultWeight;
+    if (data.sortOrder !== undefined) patch.sortOrder = data.sortOrder;
+    if (data.isActive !== undefined) patch.isActive = data.isActive;
+    if (data.mergedIntoId !== undefined) patch.mergedIntoId = data.mergedIntoId;
+    await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_categories')
+      .updateOne({ _id: id }, { $set: patch });
+    return asCategory(
+      (await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('review_categories')
+        .findOne({ _id: id }))!,
+    );
   }
 
   static async deactivate(id: string): Promise<ReviewCategory> {
-    return prisma.reviewCategory.update({
-      where: { id },
-      data: { isActive: false },
-    });
+    return this.update(id, { isActive: false });
   }
 
   static async merge(sourceCategoryId: string, targetCategoryId: string) {
     if (sourceCategoryId === targetCategoryId) {
       throw new ValidationError('Source and target categories cannot be the same');
     }
-
-    return prisma.$transaction(async (tx) => {
-      const source = await tx.reviewCategory.findUnique({
-        where: { id: sourceCategoryId },
-        include: { _count: { select: { scores: true } } },
-      });
+    return withMongoTransaction(async (session) => {
+      const db = await getMongoDb();
+      const source = await db
+        .collection<MongoDoc>('review_categories')
+        .findOne({ _id: sourceCategoryId }, { session });
       if (!source) throw new NotFoundError('Source category not found');
-
-      const target = await tx.reviewCategory.findUnique({
-        where: { id: targetCategoryId },
-      });
+      const target = await db
+        .collection<MongoDoc>('review_categories')
+        .findOne({ _id: targetCategoryId }, { session });
       if (!target) throw new NotFoundError('Target category not found');
       if (!target.isActive) throw new ValidationError('Target category must be active');
-
-      // Fetch all scores for the source category
-      const sourceScores = await tx.reviewCategoryScore.findMany({
-        where: { categoryId: sourceCategoryId },
-      });
-
+      const sourceScores = await db
+        .collection<MongoDoc>('review_category_scores')
+        .find({ categoryId: sourceCategoryId }, { session })
+        .toArray();
       let updatedCount = 0;
       for (const score of sourceScores) {
-        const existingTargetScore = await tx.reviewCategoryScore.findUnique({
-          where: {
-            reviewId_categoryId: {
-              reviewId: score.reviewId,
-              categoryId: targetCategoryId,
-            },
-          },
-        });
-
-        if (existingTargetScore) {
-          // Review already has score for target; delete duplicate source score
-          await tx.reviewCategoryScore.delete({ where: { id: score.id } });
+        const existing = await db
+          .collection<MongoDoc>('review_category_scores')
+          .findOne(
+            { reviewId: score.reviewId, categoryId: targetCategoryId },
+            { session },
+          );
+        if (existing) {
+          await db
+            .collection<MongoDoc>('review_category_scores')
+            .deleteOne({ _id: score._id }, { session });
         } else {
-          // Re-point score to target
-          await tx.reviewCategoryScore.update({
-            where: { id: score.id },
-            data: { categoryId: targetCategoryId },
-          });
-          updatedCount++;
+          await db
+            .collection<MongoDoc>('review_category_scores')
+            .updateOne(
+              { _id: score._id },
+              { $set: { categoryId: targetCategoryId } },
+              { session },
+            );
+          updatedCount += 1;
         }
       }
-
-      // Mark source category inactive and record merge lineage
-      const updatedSource = await tx.reviewCategory.update({
-        where: { id: sourceCategoryId },
-        data: {
-          isActive: false,
-          mergedIntoId: targetCategoryId,
+      await db.collection<MongoDoc>('review_categories').updateOne(
+        { _id: sourceCategoryId },
+        {
+          $set: {
+            isActive: false,
+            mergedIntoId: targetCategoryId,
+            updatedAt: new Date(),
+          },
         },
-      });
-
+        { session },
+      );
       return {
-        source: updatedSource,
-        target,
+        source: asCategory(
+          (await db
+            .collection<MongoDoc>('review_categories')
+            .findOne({ _id: sourceCategoryId }, { session }))!,
+        ),
+        target: asCategory(target),
         repointedScoresCount: updatedCount,
         totalSourceScores: sourceScores.length,
       };
     });
   }
 
-  // --- Proposal Methods ---
-
   static async createProposal(data: CreateProposalData): Promise<ReviewCategoryProposal> {
-    return prisma.reviewCategoryProposal.create({
-      data: {
-        name: data.name.trim(),
-        description: data.description.trim(),
-        proposerId: data.proposerId,
-        status: CategoryProposalStatus.PENDING,
-      },
-      include: {
-        proposer: { select: { id: true, name: true, email: true } },
-      },
-    });
+    const doc = {
+      _id: randomUUID(),
+      name: data.name.trim(),
+      description: data.description.trim(),
+      proposerId: data.proposerId,
+      status: CategoryProposalStatus.PENDING,
+      createdAt: new Date(),
+    };
+    await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_category_proposals')
+      .insertOne(doc);
+    return {
+      ...(asCategory(doc) as unknown as ReviewCategoryProposal),
+      proposer: await userBrief(data.proposerId),
+    } as unknown as ReviewCategoryProposal;
   }
 
   static async listProposalsByProposer(proposerId: string) {
-    return prisma.reviewCategoryProposal.findMany({
-      where: { proposerId },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        approvedCategory: { select: { id: true, name: true, slug: true } },
-      },
-    });
+    const rows = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_category_proposals')
+      .find({ proposerId })
+      .sort({ createdAt: -1 })
+      .toArray();
+    return Promise.all(rows.map((row) => this.findProposalById(String(row._id))));
   }
 
   static async listAdminProposals(status?: CategoryProposalStatus) {
-    return prisma.reviewCategoryProposal.findMany({
-      where: status ? { status } : {},
-      orderBy: { createdAt: 'desc' },
-      include: {
-        proposer: { select: { id: true, name: true, email: true } },
-        reviewedBy: { select: { id: true, name: true } },
-        approvedCategory: { select: { id: true, name: true, slug: true } },
-      },
-    });
+    const rows = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_category_proposals')
+      .find(status ? { status } : {})
+      .sort({ createdAt: -1 })
+      .toArray();
+    return Promise.all(rows.map((row) => this.findProposalById(String(row._id))));
   }
 
   static async findProposalById(id: string) {
-    return prisma.reviewCategoryProposal.findUnique({
-      where: { id },
-      include: {
-        proposer: { select: { id: true, name: true, email: true } },
-        reviewedBy: { select: { id: true, name: true } },
-        approvedCategory: true,
-      },
-    });
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_category_proposals')
+      .findOne({ _id: id });
+    if (!row) return null;
+    const category = row.approvedCategoryId
+      ? await (
+          await getMongoDb()
+        )
+          .collection<MongoDoc>('review_categories')
+          .findOne({ _id: row.approvedCategoryId })
+      : null;
+    return {
+      ...asCategory(row),
+      proposer: await userBrief(row.proposerId as string),
+      reviewedBy: row.reviewedById
+        ? {
+            id: String(row.reviewedById),
+            name: (await userBrief(String(row.reviewedById)))?.name,
+          }
+        : null,
+      approvedCategory: category ? asCategory(category) : null,
+    };
   }
 
   static async findPendingProposalByName(
     name: string,
   ): Promise<ReviewCategoryProposal | null> {
-    return prisma.reviewCategoryProposal.findFirst({
-      where: {
-        name: { equals: name.trim(), mode: 'insensitive' },
-        status: CategoryProposalStatus.PENDING,
-      },
-    });
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_category_proposals')
+      .findOne(
+        { name: name.trim(), status: CategoryProposalStatus.PENDING },
+        { collation: CASE_INSENSITIVE_COLLATION },
+      );
+    return row ? (asCategory(row) as unknown as ReviewCategoryProposal) : null;
   }
 
   static async approveProposal(
@@ -260,54 +331,55 @@ export class ReviewCategoryRepository {
       reviewReason?: string;
     },
   ) {
-    return prisma.$transaction(async (tx) => {
-      const proposal = await tx.reviewCategoryProposal.findUnique({
-        where: { id: proposalId },
-      });
+    return withMongoTransaction(async () => {
+      const proposal = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('review_category_proposals')
+        .findOne({ _id: proposalId });
       if (!proposal) throw new NotFoundError('Category proposal not found');
       if (proposal.status !== CategoryProposalStatus.PENDING) {
-        throw new ValidationError(`Proposal is already ${proposal.status.toLowerCase()}`);
+        throw new ValidationError(
+          `Proposal is already ${String(proposal.status).toLowerCase()}`,
+        );
       }
-
-      // Determine next sort order if not specified
       let sortOrder = options.sortOrder;
       if (sortOrder === undefined) {
-        const lastCat = await tx.reviewCategory.findFirst({
-          orderBy: { sortOrder: 'desc' },
-        });
-        sortOrder = (lastCat?.sortOrder ?? 0) + 1;
+        const last = await (
+          await getMongoDb()
+        )
+          .collection<MongoDoc>('review_categories')
+          .find({})
+          .sort({ sortOrder: -1 })
+          .limit(1)
+          .next();
+        sortOrder = Number(last?.sortOrder ?? 0) + 1;
       }
-
-      // Create new active category
-      const newCategory = await tx.reviewCategory.create({
-        data: {
-          name: proposal.name,
-          slug: options.slug,
-          description: proposal.description,
-          defaultWeight: options.defaultWeight ?? 1.0,
-          sortOrder,
-          isActive: true,
-        },
+      const category = await this.create({
+        name: String(proposal.name),
+        slug: options.slug,
+        description: String(proposal.description),
+        defaultWeight: options.defaultWeight ?? 1.0,
+        sortOrder,
+        isActive: true,
       });
-
-      // Update proposal status
-      const updatedProposal = await tx.reviewCategoryProposal.update({
-        where: { id: proposalId },
-        data: {
-          status: CategoryProposalStatus.APPROVED,
-          reviewedById: adminId,
-          reviewedAt: new Date(),
-          approvedCategoryId: newCategory.id,
-          reviewReason: options.reviewReason?.trim() ?? 'Approved by administrator',
-        },
-        include: {
-          proposer: { select: { id: true, name: true, email: true } },
-          reviewedBy: { select: { id: true, name: true } },
-          approvedCategory: true,
-        },
-      });
-
-      return { proposal: updatedProposal, category: newCategory };
+      await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('review_category_proposals')
+        .updateOne(
+          { _id: proposalId },
+          {
+            $set: {
+              status: CategoryProposalStatus.APPROVED,
+              reviewedById: adminId,
+              reviewedAt: new Date(),
+              approvedCategoryId: category.id,
+              reviewReason: options.reviewReason?.trim() ?? 'Approved by administrator',
+            },
+          },
+        );
+      return { proposal: await this.findProposalById(proposalId), category };
     });
   }
 
@@ -316,26 +388,32 @@ export class ReviewCategoryRepository {
     adminId: string,
     rejectionReason: string,
   ) {
-    const proposal = await prisma.reviewCategoryProposal.findUnique({
-      where: { id: proposalId },
-    });
+    const proposal = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_category_proposals')
+      .findOne({ _id: proposalId });
     if (!proposal) throw new NotFoundError('Category proposal not found');
     if (proposal.status !== CategoryProposalStatus.PENDING) {
-      throw new ValidationError(`Proposal is already ${proposal.status.toLowerCase()}`);
+      throw new ValidationError(
+        `Proposal is already ${String(proposal.status).toLowerCase()}`,
+      );
     }
-
-    return prisma.reviewCategoryProposal.update({
-      where: { id: proposalId },
-      data: {
-        status: CategoryProposalStatus.REJECTED,
-        reviewedById: adminId,
-        reviewedAt: new Date(),
-        reviewReason: rejectionReason.trim(),
-      },
-      include: {
-        proposer: { select: { id: true, name: true, email: true } },
-        reviewedBy: { select: { id: true, name: true } },
-      },
-    });
+    await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('review_category_proposals')
+      .updateOne(
+        { _id: proposalId },
+        {
+          $set: {
+            status: CategoryProposalStatus.REJECTED,
+            reviewedById: adminId,
+            reviewedAt: new Date(),
+            reviewReason: rejectionReason.trim(),
+          },
+        },
+      );
+    return this.findProposalById(proposalId);
   }
 }

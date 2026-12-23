@@ -1,123 +1,149 @@
+import { randomUUID } from 'node:crypto';
 import {
   DatingLivenessStatus,
   DatingOnboarding,
   DatingVerificationSession,
   Prisma,
 } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { datingCol, datingId, hydrateDatingProfile } from './dating-mongo.js';
 
 export class DatingOnboardingRepository {
-  /** `accountId` is the Hippie Mates account. Legacy rows keyed only by userId are not returned. */
   static async findByUserId(accountId: string): Promise<DatingOnboarding | null> {
-    return prisma.datingOnboarding.findUnique({ where: { accountId } });
+    const row = await (await datingCol('dating_onboarding')).findOne({ accountId });
+    return row ? (datingId(row) as unknown as DatingOnboarding) : null;
   }
 
   static async findByPhone(phoneE164: string): Promise<DatingOnboarding | null> {
-    return prisma.datingOnboarding.findUnique({ where: { phoneE164 } });
+    const row = await (await datingCol('dating_onboarding')).findOne({ phoneE164 });
+    return row ? (datingId(row) as unknown as DatingOnboarding) : null;
   }
 
-  /** Idempotent: concurrent first visits resolve to the same row. */
   static async ensure(
     userId: string,
     initial: { currentStep: string; answers: Prisma.InputJsonValue },
   ): Promise<DatingOnboarding> {
-    return prisma.datingOnboarding.upsert({
-      where: { accountId: userId },
-      update: {},
-      create: {
-        accountId: userId,
-        userId: null,
-        currentStep: initial.currentStep,
-        answers: initial.answers,
-      },
-    });
+    const existing = await this.findByUserId(userId);
+    if (existing) return existing;
+    const now = new Date();
+    const doc = {
+      _id: randomUUID(),
+      accountId: userId,
+      userId: null,
+      currentStep: initial.currentStep,
+      answers: initial.answers,
+      createdAt: now,
+      updatedAt: now,
+    };
+    try {
+      await (await datingCol('dating_onboarding')).insertOne(doc);
+      return datingId(doc) as unknown as DatingOnboarding;
+    } catch {
+      return (await this.findByUserId(userId))!;
+    }
   }
 
   static async update(
     userId: string,
     data: Prisma.DatingOnboardingUpdateInput,
   ): Promise<DatingOnboarding> {
-    return prisma.datingOnboarding.update({ where: { accountId: userId }, data });
+    const patch = Object.fromEntries(
+      Object.entries(data as Record<string, unknown>).filter(
+        ([, value]) => value !== undefined,
+      ),
+    );
+    await (
+      await datingCol('dating_onboarding')
+    ).updateOne({ accountId: userId }, { $set: { ...patch, updatedAt: new Date() } });
+    return (await this.findByUserId(userId))!;
   }
 }
 
 export type DatingVerificationRecord = DatingVerificationSession;
 
 export class DatingVerificationRepository {
-  static async create(
-    data: Prisma.DatingVerificationSessionUncheckedCreateInput,
-  ): Promise<DatingVerificationSession> {
-    return prisma.datingVerificationSession.create({ data });
+  static async create(data: Prisma.DatingVerificationSessionUncheckedCreateInput) {
+    const doc = { _id: data.id ?? randomUUID(), ...data, createdAt: new Date() };
+    await (await datingCol('dating_verification_sessions')).insertOne(doc);
+    return datingId(doc) as unknown as DatingVerificationSession;
   }
 
-  static async findById(id: string): Promise<DatingVerificationSession | null> {
-    return prisma.datingVerificationSession.findUnique({ where: { id } });
+  static async findById(id: string) {
+    const row = await (
+      await datingCol('dating_verification_sessions')
+    ).findOne({ _id: id });
+    return row ? (datingId(row) as unknown as DatingVerificationSession) : null;
   }
 
-  static async latestForProfile(
-    profileId: string,
-  ): Promise<DatingVerificationSession | null> {
-    return prisma.datingVerificationSession.findFirst({
-      where: { profileId },
-      orderBy: { createdAt: 'desc' },
+  static async latestForProfile(profileId: string) {
+    const row = await (
+      await datingCol('dating_verification_sessions')
+    ).findOne({ profileId }, { sort: { createdAt: -1 } });
+    return row ? (datingId(row) as unknown as DatingVerificationSession) : null;
+  }
+
+  static async findByHandoffCodeHash(hash: string) {
+    const row = await (
+      await datingCol('dating_verification_sessions')
+    ).findOne({
+      handoffCodeHash: hash,
     });
+    return row ? (datingId(row) as unknown as DatingVerificationSession) : null;
   }
 
-  static async findByHandoffCodeHash(
-    hash: string,
-  ): Promise<DatingVerificationSession | null> {
-    return prisma.datingVerificationSession.findUnique({
-      where: { handoffCodeHash: hash },
+  static async findByHandoffTokenHash(hash: string) {
+    const row = await (
+      await datingCol('dating_verification_sessions')
+    ).findOne({
+      handoffTokenHash: hash,
     });
+    return row ? (datingId(row) as unknown as DatingVerificationSession) : null;
   }
 
-  static async findByHandoffTokenHash(
-    hash: string,
-  ): Promise<DatingVerificationSession | null> {
-    return prisma.datingVerificationSession.findUnique({
-      where: { handoffTokenHash: hash },
-    });
+  static async update(id: string, data: Prisma.DatingVerificationSessionUpdateInput) {
+    const patch = Object.fromEntries(
+      Object.entries(data as Record<string, unknown>).filter(
+        ([, value]) => value !== undefined,
+      ),
+    );
+    await (
+      await datingCol('dating_verification_sessions')
+    ).updateOne({ _id: id }, { $set: patch });
+    return (await this.findById(id))!;
   }
 
-  static async update(
-    id: string,
-    data: Prisma.DatingVerificationSessionUpdateInput,
-  ): Promise<DatingVerificationSession> {
-    return prisma.datingVerificationSession.update({ where: { id }, data });
-  }
-
-  /** Retires open attempts so only one session per profile can accept captures. */
   static async expireOpen(profileId: string): Promise<void> {
-    await prisma.datingVerificationSession.updateMany({
-      where: { profileId, status: DatingLivenessStatus.PENDING },
-      data: {
-        status: DatingLivenessStatus.EXPIRED,
-        handoffCodeHash: null,
-        handoffTokenHash: null,
+    await (
+      await datingCol('dating_verification_sessions')
+    ).updateMany(
+      { profileId, status: DatingLivenessStatus.PENDING },
+      {
+        $set: {
+          status: DatingLivenessStatus.EXPIRED,
+          handoffCodeHash: null,
+          handoffTokenHash: null,
+        },
       },
-    });
+    );
   }
 
   static async listAwaitingReview(page: number, limit: number) {
     const where = { status: DatingLivenessStatus.PROCESSING, provider: 'manual' };
-    const [items, total] = await prisma.$transaction([
-      prisma.datingVerificationSession.findMany({
-        where,
-        orderBy: { submittedAt: 'asc' },
-        skip: (page - 1) * limit,
-        take: limit,
-        include: {
-          profile: {
-            select: {
-              id: true,
-              displayName: true,
-              photos: { orderBy: { sortOrder: 'asc' } },
-            },
-          },
-        },
-      }),
-      prisma.datingVerificationSession.count({ where }),
+    const collection = await datingCol('dating_verification_sessions');
+    const [docs, total] = await Promise.all([
+      collection
+        .find(where)
+        .sort({ submittedAt: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
+      collection.countDocuments(where),
     ]);
+    const items = await Promise.all(
+      docs.map(async (row) => ({
+        ...(datingId(row) as unknown as DatingVerificationSession),
+        profile: await hydrateDatingProfile(String(row.profileId)),
+      })),
+    );
     return { items, total };
   }
 }

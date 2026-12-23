@@ -1,7 +1,11 @@
-import { Prisma, PrismaClient, ReviewStatus } from '@prisma/client';
+import { Prisma, ReviewStatus } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { VIDEO_CONSTRAINTS } from '../config/constants.js';
-import { prisma } from '../config/database.js';
+import type { ClientSession } from 'mongodb';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
+import { escapeRegex } from '../utils/mongo-doc.js';
+import { withMongoTransaction } from '../utils/mongo-tx.js';
 import {
   parseReviewObjectKey,
   thumbnailKeyForReview,
@@ -330,21 +334,6 @@ export interface ReviewDb {
   $transaction<T>(fn: (tx: ReviewDb) => Promise<T>): Promise<T>;
 }
 
-const reviewInclude = {
-  product: { include: { productType: true } },
-  categoryScores: { include: { category: true } },
-  tester: {
-    select: {
-      id: true,
-      name: true,
-      testerBio: true,
-      avatarObjectKey: true,
-    },
-  },
-} satisfies Prisma.ProductReviewInclude;
-
-type ReviewPayload = Prisma.ProductReviewGetPayload<{ include: typeof reviewInclude }>;
-
 function asWeights(value: Prisma.JsonValue): FrozenCategoryWeight[] {
   if (!Array.isArray(value)) return [];
   return value as unknown as FrozenCategoryWeight[];
@@ -357,19 +346,6 @@ function asScores(value: Prisma.JsonValue): ScoreSnapshotEntry[] {
 
 function asProduct(value: Prisma.JsonValue): ProductSnapshot {
   return value as unknown as ProductSnapshot;
-}
-
-function productSnapshotOf(product: ReviewPayload['product']): ProductSnapshot {
-  return {
-    productId: product.id,
-    name: product.name,
-    brandName: product.brandName,
-    productTypeId: product.productTypeId,
-    productTypeName: product.productType.name,
-    productTypeSlug: product.productType.slug,
-    imageUrl: product.imageUrl ?? null,
-    strain: product.strain ?? null,
-  };
 }
 
 function toRevision(row: {
@@ -402,122 +378,6 @@ function toRevision(row: {
     weightsSnapshot: asWeights(row.weightsSnapshot),
     productSnapshot: asProduct(row.productSnapshot),
   };
-}
-
-function toReviewRow(
-  row: ReviewPayload,
-  publishedRevision: RevisionRow | null,
-): ReviewRow {
-  return {
-    id: row.id,
-    productId: row.productId,
-    testerId: row.testerId,
-    status: row.status,
-    dispensaryName: row.dispensaryName,
-    dispensaryAddress: row.dispensaryAddress ?? null,
-    city: row.city,
-    state: row.state,
-    country: row.country,
-    videoUrl: row.videoUrl,
-    videoObjectKey: row.videoObjectKey,
-    thumbnailUrl: row.thumbnailUrl,
-    durationSeconds: row.durationSeconds,
-    overallScore: row.overallScore,
-    weightsSnapshot: asWeights(row.weightsSnapshot),
-    reviewNotes: row.reviewNotes,
-    changeRequestNotes: row.changeRequestNotes,
-    rejectionReason: row.rejectionReason,
-    createdByAdminId: row.createdByAdminId ?? null,
-    approvedById: row.approvedById,
-    approvedAt: row.approvedAt,
-    publishedAt: row.publishedAt,
-    publishedRevisionId: row.publishedRevisionId,
-    deletedAt: row.deletedAt,
-    deletedById: row.deletedById,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-    categoryScores: row.categoryScores.map((score) => ({
-      id: score.id,
-      categoryId: score.categoryId,
-      categoryName: score.category.name,
-      categorySlug: score.category.slug,
-      score: score.score,
-      weightApplied: score.weightApplied,
-    })),
-    product: productSnapshotOf(row.product),
-    publishedRevision,
-    tester: row.tester
-      ? {
-          id: row.tester.id,
-          name: row.tester.name,
-          testerBio: row.tester.testerBio ?? null,
-          avatarObjectKey: row.tester.avatarObjectKey ?? null,
-        }
-      : undefined,
-  };
-}
-
-function jsonValue(value: unknown): Prisma.InputJsonValue {
-  return value as Prisma.InputJsonValue;
-}
-
-function publicWhere(query: PublicReviewQuery): Prisma.ProductReviewWhereInput {
-  const where: Prisma.ProductReviewWhereInput = {
-    deletedAt: null,
-    status: { in: PUBLIC_DISCOVERY_STATUSES as ReviewStatus[] },
-    publishedRevisionId: { not: null },
-  };
-  if (query.productId) where.productId = query.productId;
-  if (query.productTypeId) where.product = { productTypeId: query.productTypeId };
-  if (query.brandName) {
-    where.product = {
-      ...(where.product as object),
-      brandName: { contains: query.brandName, mode: 'insensitive' },
-    };
-  }
-  if (query.categoryId) where.categoryScores = { some: { categoryId: query.categoryId } };
-  if (query.testerId) where.testerId = query.testerId;
-  if (query.city) where.city = { contains: query.city, mode: 'insensitive' };
-  if (query.state) where.state = { contains: query.state, mode: 'insensitive' };
-  if (query.country) where.country = query.country;
-  if (query.dispensaryName) {
-    where.dispensaryName = { contains: query.dispensaryName, mode: 'insensitive' };
-  }
-  if (query.minOverallScore !== undefined || query.maxOverallScore !== undefined) {
-    where.overallScore = {
-      ...(query.minOverallScore !== undefined ? { gte: query.minOverallScore } : {}),
-      ...(query.maxOverallScore !== undefined ? { lte: query.maxOverallScore } : {}),
-    };
-  }
-  if (query.publishedFrom || query.publishedTo) {
-    where.publishedAt = {
-      ...(query.publishedFrom ? { gte: query.publishedFrom } : {}),
-      ...(query.publishedTo ? { lte: query.publishedTo } : {}),
-    };
-  }
-  if (query.search && query.search.trim()) {
-    const s = query.search.trim();
-    where.OR = [
-      { product: { name: { contains: s, mode: 'insensitive' } } },
-      { product: { brandName: { contains: s, mode: 'insensitive' } } },
-      { dispensaryName: { contains: s, mode: 'insensitive' } },
-      { city: { contains: s, mode: 'insensitive' } },
-      { reviewNotes: { contains: s, mode: 'insensitive' } },
-    ];
-  }
-  return where;
-}
-
-function publicOrder(
-  sort: PublicReviewQuery['sort'],
-): Prisma.ProductReviewOrderByWithRelationInput[] {
-  if (sort === 'publishedAt' || sort === 'newest') {
-    return [{ publishedAt: 'desc' }, { id: 'asc' }];
-  }
-  if (sort === 'lowest_rated') {
-    return [{ overallScore: 'asc' }, { publishedAt: 'desc' }, { id: 'asc' }];
-  }
-  return [{ overallScore: 'desc' }, { publishedAt: 'desc' }, { id: 'asc' }];
 }
 
 /** Same predicate as `publicWhere`. Used by the in-memory test store. */
@@ -587,7 +447,8 @@ function isUniqueConflict(error: unknown): boolean {
     typeof error === 'object' &&
     error !== null &&
     'code' in error &&
-    (error as { code: string }).code === 'P2002'
+    ((error as { code: string | number }).code === 'P2002' ||
+      (error as { code: string | number }).code === 11000)
   );
 }
 
@@ -734,25 +595,133 @@ function toPublished(review: ReviewRow): PublishedReviewRecord | null {
   };
 }
 
-type DelegateClient = Prisma.TransactionClient | PrismaClient;
+async function hydrateReview(
+  id: string,
+  session?: ClientSession,
+): Promise<ReviewRow | null> {
+  const db = await getMongoDb();
+  const row = await db
+    .collection<MongoDoc>('product_reviews')
+    .findOne({ _id: id }, { session });
+  if (!row) return null;
+  const [product, scores, tester, revision] = await Promise.all([
+    db.collection<MongoDoc>('products').findOne({ _id: row.productId }, { session }),
+    db
+      .collection<MongoDoc>('review_category_scores')
+      .find({ reviewId: id }, { session })
+      .toArray(),
+    db.collection<MongoDoc>('users').findOne({ _id: row.testerId }, { session }),
+    row.publishedRevisionId
+      ? db
+          .collection<MongoDoc>('review_revisions')
+          .findOne({ _id: row.publishedRevisionId }, { session })
+      : null,
+  ]);
+  const productType = product
+    ? await db
+        .collection<MongoDoc>('product_types')
+        .findOne({ _id: product.productTypeId }, { session })
+    : null;
+  const categoryScores = await Promise.all(
+    scores.map(async (score) => {
+      const category = await db
+        .collection<MongoDoc>('review_categories')
+        .findOne({ _id: score.categoryId }, { session });
+      return {
+        id: String(score._id),
+        categoryId: String(score.categoryId),
+        categoryName: String(category?.name ?? ''),
+        categorySlug: String(category?.slug ?? ''),
+        score: Number(score.score),
+        weightApplied: Number(score.weightApplied),
+      };
+    }),
+  );
+  return {
+    id: String(row._id),
+    productId: String(row.productId),
+    testerId: String(row.testerId),
+    status: row.status as ReviewStatus,
+    dispensaryName: (row.dispensaryName as string | null) ?? null,
+    dispensaryAddress: (row.dispensaryAddress as string | null) ?? null,
+    city: (row.city as string | null) ?? null,
+    state: (row.state as string | null) ?? null,
+    country: (row.country as string | null) ?? null,
+    videoUrl: String(row.videoUrl),
+    videoObjectKey: String(row.videoObjectKey),
+    thumbnailUrl: (row.thumbnailUrl as string | null) ?? null,
+    durationSeconds: Number(row.durationSeconds),
+    overallScore: Number(row.overallScore ?? 0),
+    weightsSnapshot: asWeights((row.weightsSnapshot as Prisma.JsonValue) ?? []),
+    reviewNotes: (row.reviewNotes as string | null) ?? null,
+    changeRequestNotes: (row.changeRequestNotes as string | null) ?? null,
+    rejectionReason: (row.rejectionReason as string | null) ?? null,
+    createdByAdminId: (row.createdByAdminId as string | null) ?? null,
+    approvedById: (row.approvedById as string | null) ?? null,
+    approvedAt: (row.approvedAt as Date | null) ?? null,
+    publishedAt: (row.publishedAt as Date | null) ?? null,
+    publishedRevisionId: (row.publishedRevisionId as string | null) ?? null,
+    deletedAt: (row.deletedAt as Date | null) ?? null,
+    deletedById: (row.deletedById as string | null) ?? null,
+    createdAt: row.createdAt as Date,
+    updatedAt: row.updatedAt as Date,
+    categoryScores,
+    product: {
+      productId: String(product?._id ?? row.productId),
+      name: String(product?.name ?? ''),
+      brandName: String(product?.brandName ?? ''),
+      productTypeId: String(product?.productTypeId ?? ''),
+      productTypeName: String(productType?.name ?? ''),
+      productTypeSlug: String(productType?.slug ?? ''),
+      imageUrl: (product?.imageUrl as string | null) ?? null,
+      strain: (product?.strain as string | null) ?? null,
+    },
+    publishedRevision: revision
+      ? toRevision({
+          id: String(revision._id),
+          reviewId: String(revision.reviewId),
+          version: Number(revision.version),
+          productId: String(revision.productId),
+          overallScore: Number(revision.overallScore),
+          scoresSnapshot: revision.scoresSnapshot as Prisma.JsonValue,
+          weightsSnapshot: revision.weightsSnapshot as Prisma.JsonValue,
+          productSnapshot: revision.productSnapshot as Prisma.JsonValue,
+          videoObjectKey: String(revision.videoObjectKey),
+          videoUrl: String(revision.videoUrl),
+          thumbnailUrl: (revision.thumbnailUrl as string | null) ?? null,
+          durationSeconds: Number(revision.durationSeconds),
+          reviewNotes: (revision.reviewNotes as string | null) ?? null,
+          changeRequestNotes: (revision.changeRequestNotes as string | null) ?? null,
+          dispensaryName: (revision.dispensaryName as string | null) ?? null,
+          dispensaryAddress: (revision.dispensaryAddress as string | null) ?? null,
+          city: (revision.city as string | null) ?? null,
+          state: (revision.state as string | null) ?? null,
+          country: (revision.country as string | null) ?? null,
+          changedById: String(revision.changedById),
+          changeReason: (revision.changeReason as string | null) ?? null,
+          createdAt: revision.createdAt as Date,
+        })
+      : null,
+    tester: tester
+      ? {
+          id: String(tester._id),
+          name: String(tester.name),
+          testerBio: (tester.testerBio as string | null) ?? null,
+          avatarObjectKey: (tester.avatarObjectKey as string | null) ?? null,
+        }
+      : undefined,
+  };
+}
 
-function bindPrisma(client: DelegateClient, nested: boolean): ReviewDb {
-  async function load(id: string): Promise<ReviewRow | null> {
-    const row = await client.productReview.findUnique({
-      where: { id },
-      include: reviewInclude,
-    });
-    if (!row) return null;
-    const revision = row.publishedRevisionId
-      ? await client.reviewRevision.findUnique({ where: { id: row.publishedRevisionId } })
-      : null;
-    return toReviewRow(row, revision ? toRevision(revision) : null);
-  }
-
+function bindMongo(session?: ClientSession): ReviewDb {
+  const opts = session ? { session } : {};
   return {
     async createReview(data) {
-      const row = await client.productReview.create({
-        data: {
+      const now = new Date();
+      const id = randomUUID();
+      await (await getMongoDb()).collection<MongoDoc>('product_reviews').insertOne(
+        {
+          _id: id,
           productId: data.productId,
           testerId: data.testerId,
           status: ReviewStatus.DRAFT,
@@ -769,330 +738,360 @@ function bindPrisma(client: DelegateClient, nested: boolean): ReviewDb {
           reviewNotes: data.reviewNotes ?? null,
           weightsSnapshot: [],
           overallScore: 0,
+          deletedAt: null,
+          createdAt: now,
+          updatedAt: now,
         },
-        include: reviewInclude,
-      });
-      return toReviewRow(row, null);
+        opts,
+      );
+      return (await hydrateReview(id, session))!;
     },
-    findReview: load,
+    findReview: (id) => hydrateReview(id, session),
     async listByTester(testerId) {
-      const rows = await client.productReview.findMany({
-        where: { testerId, deletedAt: null },
-        include: reviewInclude,
-        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-      });
-      return rows.map((row) => toReviewRow(row, null));
+      const rows = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('product_reviews')
+        .find({ testerId, deletedAt: null }, opts)
+        .sort({ createdAt: -1, _id: 1 })
+        .toArray();
+      return Promise.all(rows.map((row) => hydrateReview(String(row._id), session))).then(
+        (items) => items.filter((item): item is ReviewRow => item !== null),
+      );
     },
     async listMinePage(testerId, skip, take, status) {
-      const where: Prisma.ProductReviewWhereInput = { testerId, deletedAt: null };
-      if (status) where.status = status;
+      const where = { testerId, deletedAt: null, ...(status ? { status } : {}) };
+      const collection = (await getMongoDb()).collection<MongoDoc>('product_reviews');
       const [total, rows] = await Promise.all([
-        client.productReview.count({ where }),
-        client.productReview.findMany({
-          where,
-          skip,
-          take,
-          include: reviewInclude,
-          orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
-        }),
+        collection.countDocuments(where, opts),
+        collection
+          .find(where, opts)
+          .sort({ updatedAt: -1, _id: 1 })
+          .skip(skip)
+          .limit(take)
+          .toArray(),
       ]);
-      return { total, rows: rows.map((row) => toReviewRow(row, null)) };
+      const hydrated = await Promise.all(
+        rows.map((row) => hydrateReview(String(row._id), session)),
+      );
+      return { total, rows: hydrated.filter((item): item is ReviewRow => item !== null) };
     },
     async listPublicPage(query) {
-      const where = publicWhere(query);
+      const where: Record<string, unknown> = {
+        deletedAt: null,
+        status: { $in: PUBLIC_DISCOVERY_STATUSES },
+        publishedRevisionId: { $ne: null },
+      };
+      if (query.productId) where.productId = query.productId;
+      if (query.testerId) where.testerId = query.testerId;
+      if (query.country) where.country = query.country;
+      const collection = (await getMongoDb()).collection<MongoDoc>('product_reviews');
+      const sort: Record<string, 1 | -1> =
+        query.sort === 'publishedAt' || query.sort === 'newest'
+          ? { publishedAt: -1, _id: 1 }
+          : query.sort === 'lowest_rated'
+            ? { overallScore: 1, publishedAt: -1, _id: 1 }
+            : { overallScore: -1, publishedAt: -1, _id: 1 };
       const [total, rows] = await Promise.all([
-        client.productReview.count({ where }),
-        client.productReview.findMany({
-          where,
-          skip: query.skip,
-          take: query.take,
-          include: reviewInclude,
-          orderBy: publicOrder(query.sort),
-        }),
+        collection.countDocuments(where, opts),
+        collection
+          .find(where, opts)
+          .sort(sort)
+          .skip(query.skip)
+          .limit(query.take)
+          .toArray(),
       ]);
-      const ids = rows.flatMap((row) =>
-        row.publishedRevisionId ? [row.publishedRevisionId] : [],
+      const hydrated = await Promise.all(
+        rows.map((row) => hydrateReview(String(row._id), session)),
       );
-      const revisions = ids.length
-        ? await client.reviewRevision.findMany({ where: { id: { in: ids } } })
-        : [];
-      const byId = new Map(
-        revisions.map((revision) => [revision.id, toRevision(revision)]),
-      );
-      const published = rows.flatMap((row) => {
-        const view = toPublished(
-          toReviewRow(
-            row,
-            row.publishedRevisionId ? (byId.get(row.publishedRevisionId) ?? null) : null,
-          ),
-        );
+      const published = hydrated.flatMap((row) => {
+        const view = row ? toPublished(row) : null;
         return view ? [view] : [];
       });
       return { total, rows: published };
     },
     async listQueuePage(query) {
-      const where: Prisma.ProductReviewWhereInput = {
+      const where: Record<string, unknown> = {
         deletedAt: null,
         status: ReviewStatus.SUBMITTED,
       };
       if (query.productId) where.productId = query.productId;
       if (query.testerId) where.testerId = query.testerId;
+      const collection = (await getMongoDb()).collection<MongoDoc>('product_reviews');
       const [total, rows] = await Promise.all([
-        client.productReview.count({ where }),
-        client.productReview.findMany({
-          where,
-          skip: query.skip,
-          take: query.take,
-          include: {
-            ...reviewInclude,
-            tester: {
-              select: {
-                id: true,
-                name: true,
-                email: true,
-                testerBio: true,
-                avatarObjectKey: true,
-              },
-            },
-          },
-          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        }),
+        collection.countDocuments(where, opts),
+        collection
+          .find(where, opts)
+          .sort({ createdAt: 1, _id: 1 })
+          .skip(query.skip)
+          .limit(query.take)
+          .toArray(),
       ]);
+      const hydrated = await Promise.all(
+        rows.map((row) => hydrateReview(String(row._id), session)),
+      );
       return {
         total,
-        rows: rows.map((row) => ({
-          ...toReviewRow(row, null),
-          tester: row.tester,
-        })),
+        rows: hydrated.flatMap((row) =>
+          row
+            ? [{ ...row, tester: { id: row.testerId, name: row.tester?.name ?? '' } }]
+            : [],
+        ),
       };
     },
     async listAdminReviewsPage(query) {
-      const where: Prisma.ProductReviewWhereInput = {
-        deletedAt: null,
-      };
+      const where: Record<string, unknown> = { deletedAt: null };
       if (query.status) where.status = query.status;
       if (query.productId) where.productId = query.productId;
-      if (query.productTypeId) where.product = { productTypeId: query.productTypeId };
       if (query.testerId) where.testerId = query.testerId;
       if (query.city) where.city = query.city;
       if (query.state) where.state = query.state;
       if (query.country) where.country = query.country;
       if (query.dispensaryName) where.dispensaryName = query.dispensaryName;
-      if (query.fromDate || query.toDate) {
-        where.createdAt = {
-          ...(query.fromDate ? { gte: query.fromDate } : {}),
-          ...(query.toDate ? { lte: query.toDate } : {}),
-        };
-      }
       if (query.search) {
-        where.OR = [
-          { dispensaryName: { contains: query.search, mode: 'insensitive' } },
-          { product: { name: { contains: query.search, mode: 'insensitive' } } },
-          { product: { brandName: { contains: query.search, mode: 'insensitive' } } },
-          { tester: { name: { contains: query.search, mode: 'insensitive' } } },
+        where.$or = [
+          { dispensaryName: { $regex: escapeRegex(query.search), $options: 'i' } },
         ];
       }
-
+      const collection = (await getMongoDb()).collection<MongoDoc>('product_reviews');
       const [total, rows] = await Promise.all([
-        client.productReview.count({ where }),
-        client.productReview.findMany({
-          where,
-          skip: query.skip,
-          take: query.take,
-          include: {
-            ...reviewInclude,
-            tester: {
-              select: {
-                id: true,
-                name: true,
-                email: true,
-                testerBio: true,
-                avatarObjectKey: true,
-              },
-            },
-          },
-          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-        }),
+        collection.countDocuments(where, opts),
+        collection
+          .find(where, opts)
+          .sort({ createdAt: -1, _id: 1 })
+          .skip(query.skip)
+          .limit(query.take)
+          .toArray(),
       ]);
-
+      const hydrated = await Promise.all(
+        rows.map((row) => hydrateReview(String(row._id), session)),
+      );
       return {
         total,
-        rows: rows.map((row) => ({
-          ...toReviewRow(row, null),
-          tester: row.tester,
-        })),
+        rows: hydrated.flatMap((row) =>
+          row
+            ? [
+                {
+                  ...row,
+                  tester: {
+                    id: row.testerId,
+                    name: row.tester?.name ?? '',
+                  },
+                },
+              ]
+            : [],
+        ),
       };
     },
     async listReviews() {
-      const rows = await client.productReview.findMany({
-        where: {
-          deletedAt: null,
-          publishedRevisionId: { not: null },
-          status: { in: PUBLIC_DISCOVERY_STATUSES },
-        },
-        include: reviewInclude,
-      });
-      const ids = rows.flatMap((row) =>
-        row.publishedRevisionId ? [row.publishedRevisionId] : [],
+      const rows = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('product_reviews')
+        .find(
+          {
+            deletedAt: null,
+            publishedRevisionId: { $ne: null },
+            status: { $in: PUBLIC_DISCOVERY_STATUSES },
+          },
+          opts,
+        )
+        .toArray();
+      const hydrated = await Promise.all(
+        rows.map((row) => hydrateReview(String(row._id), session)),
       );
-      const revisions = ids.length
-        ? await client.reviewRevision.findMany({ where: { id: { in: ids } } })
-        : [];
-      const byId = new Map(
-        revisions.map((revision) => [revision.id, toRevision(revision)]),
-      );
-      return rows.map((row) =>
-        toReviewRow(
-          row,
-          row.publishedRevisionId ? (byId.get(row.publishedRevisionId) ?? null) : null,
-        ),
-      );
+      return hydrated.filter((item): item is ReviewRow => item !== null);
     },
     async updateReview(id, data) {
-      const row = await client.productReview.update({
-        where: { id },
-        data: toPrismaWrite(data),
-        include: reviewInclude,
-      });
-      return (await load(row.id)) as ReviewRow;
+      const patch = Object.fromEntries(
+        Object.entries(data as Record<string, unknown>).filter(
+          ([, value]) => value !== undefined,
+        ),
+      );
+      await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('product_reviews')
+        .updateOne({ _id: id }, { $set: { ...patch, updatedAt: new Date() } }, opts);
+      return (await hydrateReview(id, session))!;
     },
     async updateIfCurrent(id, expected, data) {
-      const result = await client.productReview.updateMany({
-        where: {
-          id,
-          status: expected.status,
-          updatedAt: expected.updatedAt,
-          deletedAt: null,
-        },
-        data: toPrismaWrite(data),
-      });
-      return result.count;
+      const patch = Object.fromEntries(
+        Object.entries(data as Record<string, unknown>).filter(
+          ([, value]) => value !== undefined,
+        ),
+      );
+      const result = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('product_reviews')
+        .updateMany(
+          {
+            _id: id,
+            status: expected.status,
+            updatedAt: expected.updatedAt,
+            deletedAt: null,
+          },
+          { $set: { ...patch, updatedAt: new Date() } },
+          opts,
+        );
+      return result.modifiedCount;
     },
     async replaceScores(reviewId, scores) {
-      await client.reviewCategoryScore.deleteMany({ where: { reviewId } });
+      const collection = (await getMongoDb()).collection<MongoDoc>(
+        'review_category_scores',
+      );
+      await collection.deleteMany({ reviewId }, opts);
       if (scores.length === 0) return;
-      await client.reviewCategoryScore.createMany({
-        data: scores.map((score) => ({
+      await collection.insertMany(
+        scores.map((score) => ({
+          _id: randomUUID(),
           reviewId,
           categoryId: score.categoryId,
           score: score.score,
           weightApplied: score.weightApplied,
         })),
-      });
+        opts,
+      );
     },
     async listActiveCategories() {
-      return client.reviewCategory.findMany({
-        where: { isActive: true },
-        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
-        select: {
-          id: true,
-          name: true,
-          slug: true,
-          defaultWeight: true,
-          isActive: true,
-          sortOrder: true,
-        },
-      });
+      const rows = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('review_categories')
+        .find({ isActive: true }, opts)
+        .sort({ sortOrder: 1, _id: 1 })
+        .toArray();
+      return rows.map((row) => ({
+        id: String(row._id),
+        name: String(row.name),
+        slug: String(row.slug),
+        defaultWeight: Number(row.defaultWeight),
+        isActive: Boolean(row.isActive),
+        sortOrder: Number(row.sortOrder),
+      }));
     },
     async findProduct(id) {
-      const product = await client.product.findUnique({
-        where: { id },
-        include: { productType: true },
-      });
+      const product = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('products')
+        .findOne({ _id: id }, opts);
       if (!product) return null;
-      return productSnapshotOf(product);
+      const productType = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('product_types')
+        .findOne({ _id: product.productTypeId }, opts);
+      return {
+        productId: String(product._id),
+        name: String(product.name),
+        brandName: String(product.brandName),
+        productTypeId: String(product.productTypeId),
+        productTypeName: String(productType?.name ?? ''),
+        productTypeSlug: String(productType?.slug ?? ''),
+        imageUrl: (product.imageUrl as string | null) ?? null,
+        strain: (product.strain as string | null) ?? null,
+      };
     },
     async maxRevisionVersion(reviewId) {
-      const agg = await client.reviewRevision.aggregate({
-        where: { reviewId },
-        _max: { version: true },
-      });
-      return agg._max.version ?? 0;
+      const row = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('review_revisions')
+        .find({ reviewId }, opts)
+        .sort({ version: -1 })
+        .limit(1)
+        .next();
+      return Number(row?.version ?? 0);
     },
     async insertRevision(data) {
-      const row = await client.reviewRevision.create({
-        data: {
-          id: data.id,
-          reviewId: data.reviewId,
-          version: data.version,
-          productId: data.productId,
-          overallScore: data.overallScore,
-          scoresSnapshot: jsonValue(data.scoresSnapshot),
-          weightsSnapshot: jsonValue(data.weightsSnapshot),
-          productSnapshot: jsonValue(data.productSnapshot),
-          videoObjectKey: data.videoObjectKey,
-          videoUrl: data.videoUrl,
-          thumbnailUrl: data.thumbnailUrl,
-          durationSeconds: data.durationSeconds,
-          reviewNotes: data.reviewNotes,
-          changeRequestNotes: data.changeRequestNotes,
-          dispensaryName: data.dispensaryName,
-          dispensaryAddress: data.dispensaryAddress,
-          city: data.city,
-          state: data.state,
-          country: data.country,
-          changedById: data.changedById,
-          changeReason: data.changeReason,
-        },
+      const doc = {
+        _id: data.id ?? randomUUID(),
+        ...data,
+        createdAt: new Date(),
+      };
+      await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('review_revisions')
+        .insertOne(doc, opts);
+      return toRevision({
+        id: String(doc._id),
+        reviewId: data.reviewId,
+        version: data.version,
+        productId: data.productId,
+        overallScore: data.overallScore,
+        scoresSnapshot: data.scoresSnapshot as unknown as Prisma.JsonValue,
+        weightsSnapshot: data.weightsSnapshot as unknown as Prisma.JsonValue,
+        productSnapshot: data.productSnapshot as unknown as Prisma.JsonValue,
+        videoObjectKey: data.videoObjectKey,
+        videoUrl: data.videoUrl,
+        thumbnailUrl: data.thumbnailUrl,
+        durationSeconds: data.durationSeconds,
+        reviewNotes: data.reviewNotes,
+        changeRequestNotes: data.changeRequestNotes,
+        dispensaryName: data.dispensaryName,
+        dispensaryAddress: data.dispensaryAddress,
+        city: data.city,
+        state: data.state,
+        country: data.country,
+        changedById: data.changedById,
+        changeReason: data.changeReason,
+        createdAt: doc.createdAt,
       });
-      return toRevision(row);
     },
     async listRevisions(reviewId) {
-      const rows = await client.reviewRevision.findMany({
-        where: { reviewId },
-        orderBy: { version: 'asc' },
-      });
-      return rows.map(toRevision);
+      const rows = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('review_revisions')
+        .find({ reviewId }, opts)
+        .sort({ version: 1 })
+        .toArray();
+      return rows.map((row) =>
+        toRevision({
+          id: String(row._id),
+          reviewId: String(row.reviewId),
+          version: Number(row.version),
+          productId: String(row.productId),
+          overallScore: Number(row.overallScore),
+          scoresSnapshot: row.scoresSnapshot as Prisma.JsonValue,
+          weightsSnapshot: row.weightsSnapshot as Prisma.JsonValue,
+          productSnapshot: row.productSnapshot as Prisma.JsonValue,
+          videoObjectKey: String(row.videoObjectKey),
+          videoUrl: String(row.videoUrl),
+          thumbnailUrl: (row.thumbnailUrl as string | null) ?? null,
+          durationSeconds: Number(row.durationSeconds),
+          reviewNotes: (row.reviewNotes as string | null) ?? null,
+          changeRequestNotes: (row.changeRequestNotes as string | null) ?? null,
+          dispensaryName: (row.dispensaryName as string | null) ?? null,
+          dispensaryAddress: (row.dispensaryAddress as string | null) ?? null,
+          city: (row.city as string | null) ?? null,
+          state: (row.state as string | null) ?? null,
+          country: (row.country as string | null) ?? null,
+          changedById: String(row.changedById),
+          changeReason: (row.changeReason as string | null) ?? null,
+          createdAt: row.createdAt as Date,
+        }),
+      );
     },
     $transaction(fn) {
-      if (nested) return fn(bindPrisma(client, true));
-      return prisma.$transaction((tx) => fn(bindPrisma(tx, true)), {
-        maxWait: 10000,
-        timeout: 30000,
-      });
+      if (session) return fn(bindMongo(session));
+      return withMongoTransaction((next) => fn(bindMongo(next)));
     },
   };
 }
 
-function toPrismaWrite(data: ReviewWrite): Prisma.ProductReviewUncheckedUpdateInput {
-  const write: Prisma.ProductReviewUncheckedUpdateInput = {};
-  if (data.productId !== undefined) write.productId = data.productId;
-  if (data.status !== undefined) write.status = data.status;
-  if (data.dispensaryName !== undefined) write.dispensaryName = data.dispensaryName;
-  if (data.dispensaryAddress !== undefined)
-    write.dispensaryAddress = data.dispensaryAddress;
-  if (data.createdByAdminId !== undefined) write.createdByAdminId = data.createdByAdminId;
-  if (data.city !== undefined) write.city = data.city;
-  if (data.state !== undefined) write.state = data.state;
-  if (data.country !== undefined) write.country = data.country;
-  if (data.videoUrl !== undefined) write.videoUrl = data.videoUrl;
-  if (data.videoObjectKey !== undefined) write.videoObjectKey = data.videoObjectKey;
-  if (data.thumbnailUrl !== undefined) write.thumbnailUrl = data.thumbnailUrl;
-  if (data.durationSeconds !== undefined) write.durationSeconds = data.durationSeconds;
-  if (data.overallScore !== undefined) write.overallScore = data.overallScore;
-  if (data.weightsSnapshot !== undefined)
-    write.weightsSnapshot = jsonValue(data.weightsSnapshot);
-  if (data.reviewNotes !== undefined) write.reviewNotes = data.reviewNotes;
-  if (data.changeRequestNotes !== undefined)
-    write.changeRequestNotes = data.changeRequestNotes;
-  if (data.rejectionReason !== undefined) write.rejectionReason = data.rejectionReason;
-  if (data.approvedById !== undefined) write.approvedById = data.approvedById;
-  if (data.approvedAt !== undefined) write.approvedAt = data.approvedAt;
-  if (data.publishedAt !== undefined) write.publishedAt = data.publishedAt;
-  if (data.publishedRevisionId !== undefined)
-    write.publishedRevisionId = data.publishedRevisionId;
-  return write;
-}
-
 let override: ReviewDb | null = null;
-const prismaReviewDb = bindPrisma(prisma, false);
+const mongoReviewDb = bindMongo();
 
 export function setProductReviewDb(next: ReviewDb | null): void {
   override = next;
 }
 
 function db(): ReviewDb {
-  return override ?? prismaReviewDb;
+  return override ?? mongoReviewDb;
 }
 
 async function scope<T>(

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   CannabisExperienceLevel,
   DatingGender,
@@ -6,17 +7,10 @@ import {
   DatingVerificationStatus,
   Prisma,
 } from '@prisma/client';
-import { prisma } from '../config/database.js';
 import { DatingPrompt } from '../services/dating-view.js';
+import { datingCol, hydrateDatingProfile } from './dating-mongo.js';
 
-const profileInclude = {
-  photos: { orderBy: { sortOrder: 'asc' as const } },
-  preferences: true,
-} satisfies Prisma.DatingProfileInclude;
-
-export type DatingProfileRecord = Prisma.DatingProfileGetPayload<{
-  include: typeof profileInclude;
-}>;
+export type DatingProfileRecord = import('./dating-mongo.js').DatingProfileDoc;
 
 export type DatingPreferencesWrite = {
   minAge: number;
@@ -34,7 +28,6 @@ export type DatingPreferencesWrite = {
 };
 
 export type DatingProfileWrite = {
-  /** DatingAccount id. Legacy User.id is not written. */
   accountId: string;
   displayName: string;
   birthDate: Date | null;
@@ -61,7 +54,6 @@ export type DatingProfileWrite = {
   details?: DatingProfileDetails;
 };
 
-/** Optional onboarding columns. Visibility is applied by dating-view before anything is public. */
 export type DatingProfileDetails = {
   firstName?: string | null;
   lastName?: string | null;
@@ -105,95 +97,103 @@ const preferenceFields = [
 ] as const;
 
 export class DatingProfileRepository {
-  /** `accountId` is the Hippie Mates account. Legacy rows keyed only by userId are not returned. */
   static async findByUserId(accountId: string): Promise<DatingProfileRecord | null> {
-    return prisma.datingProfile.findUnique({
-      where: { accountId },
-      include: profileInclude,
-    });
+    const row = await (await datingCol('dating_profiles')).findOne({ accountId });
+    return row ? hydrateDatingProfile(String(row._id)) : null;
   }
 
   static async findById(id: string): Promise<DatingProfileRecord | null> {
-    return prisma.datingProfile.findUnique({
-      where: { id },
-      include: profileInclude,
-    });
+    return hydrateDatingProfile(id);
   }
 
   static async create(data: DatingProfileWrite): Promise<DatingProfileRecord> {
-    return prisma.datingProfile.create({
-      data: {
-        accountId: data.accountId,
-        userId: null,
-        displayName: data.displayName,
-        birthDate: data.birthDate,
-        statedAge: data.statedAge,
-        gender: data.gender,
-        interestedIn: data.interestedIn,
-        bio: data.bio,
-        datingIntention: data.datingIntention,
-        consumptionHabits: data.consumptionHabits,
-        favoriteStrains: data.favoriteStrains,
-        cannabisExperienceLevel: data.cannabisExperienceLevel,
-        favoriteMethods: data.favoriteMethods,
-        lifestyleInterests: data.lifestyleInterests,
-        city: data.city,
-        state: data.state,
-        country: data.country,
-        latitudeFuzzy: data.latitudeFuzzy,
-        longitudeFuzzy: data.longitudeFuzzy,
-        profilePrompts: data.profilePrompts as unknown as Prisma.InputJsonValue,
-        isIncognito: data.isIncognito,
-        isDistanceHidden: data.isDistanceHidden,
-        isAgeHidden: data.isAgeHidden,
-        ...(data.details ?? {}),
-        preferences: { create: data.preferences },
-      },
-      include: profileInclude,
+    const now = new Date();
+    const id = randomUUID();
+    await (
+      await datingCol('dating_profiles')
+    ).insertOne({
+      _id: id,
+      accountId: data.accountId,
+      userId: null,
+      displayName: data.displayName,
+      birthDate: data.birthDate,
+      statedAge: data.statedAge,
+      gender: data.gender,
+      interestedIn: data.interestedIn,
+      bio: data.bio,
+      datingIntention: data.datingIntention,
+      consumptionHabits: data.consumptionHabits,
+      favoriteStrains: data.favoriteStrains,
+      cannabisExperienceLevel: data.cannabisExperienceLevel,
+      favoriteMethods: data.favoriteMethods,
+      lifestyleInterests: data.lifestyleInterests,
+      city: data.city,
+      state: data.state,
+      country: data.country,
+      latitudeFuzzy: data.latitudeFuzzy,
+      longitudeFuzzy: data.longitudeFuzzy,
+      profilePrompts: data.profilePrompts,
+      isIncognito: data.isIncognito,
+      isDistanceHidden: data.isDistanceHidden,
+      isAgeHidden: data.isAgeHidden,
+      verificationStatus: DatingVerificationStatus.UNVERIFIED,
+      status: DatingProfileStatus.DRAFT,
+      ...(data.details ?? {}),
+      createdAt: now,
+      updatedAt: now,
     });
+    await (
+      await datingCol('dating_preferences')
+    ).insertOne({
+      _id: randomUUID(),
+      profileId: id,
+      ...data.preferences,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return (await hydrateDatingProfile(id))!;
   }
 
   static async update(
     id: string,
     data: Prisma.DatingProfileUpdateInput,
   ): Promise<DatingProfileRecord> {
-    return prisma.datingProfile.update({
-      where: { id },
-      data,
-      include: profileInclude,
-    });
+    const patch = Object.fromEntries(
+      Object.entries(data as Record<string, unknown>).filter(
+        ([, value]) => value !== undefined,
+      ),
+    );
+    await (
+      await datingCol('dating_profiles')
+    ).updateOne({ _id: id }, { $set: { ...patch, updatedAt: new Date() } });
+    return (await hydrateDatingProfile(id))!;
   }
 
   static async updatePreferences(
     profileId: string,
     data: Partial<DatingPreferencesWrite>,
   ): Promise<DatingProfileRecord> {
-    const preferences: Prisma.DatingPreferencesUpdateInput = {};
+    const patch: Record<string, unknown> = { updatedAt: new Date() };
     for (const field of preferenceFields) {
-      if (data[field] !== undefined) {
-        (preferences as Record<string, unknown>)[field] = data[field];
-      }
+      if (data[field] !== undefined) patch[field] = data[field];
     }
-    return prisma.datingProfile.update({
-      where: { id: profileId },
-      data: { preferences: { update: preferences } },
-      include: profileInclude,
-    });
+    await (
+      await datingCol('dating_preferences')
+    ).updateOne({ profileId }, { $set: patch });
+    return (await hydrateDatingProfile(profileId))!;
   }
 
   static async deleteById(id: string): Promise<void> {
-    await prisma.datingProfile.delete({ where: { id } });
+    await (await datingCol('dating_photos')).deleteMany({ profileId: id });
+    await (await datingCol('dating_preferences')).deleteMany({ profileId: id });
+    await (await datingCol('dating_profiles')).deleteOne({ _id: id });
   }
 
   static async updateStatus(
     id: string,
     status: DatingProfileStatus,
   ): Promise<DatingProfileRecord> {
-    return prisma.datingProfile.update({
-      where: { id },
-      data: { status },
-      include: profileInclude,
-    });
+    return this.update(id, { status });
   }
 
   static async updateVerification(
@@ -201,13 +201,9 @@ export class DatingProfileRepository {
     verificationStatus: DatingVerificationStatus,
     verificationPhotoKey?: string | null,
   ): Promise<DatingProfileRecord> {
-    return prisma.datingProfile.update({
-      where: { id },
-      data: {
-        verificationStatus,
-        ...(verificationPhotoKey !== undefined ? { verificationPhotoKey } : {}),
-      },
-      include: profileInclude,
+    return this.update(id, {
+      verificationStatus,
+      ...(verificationPhotoKey !== undefined ? { verificationPhotoKey } : {}),
     });
   }
 }

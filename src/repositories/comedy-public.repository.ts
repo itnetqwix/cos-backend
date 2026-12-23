@@ -1,35 +1,30 @@
 import { ComedyContentStatus, ComedySourcePlatform, Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import type { Filter } from 'mongodb';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
+import { escapeRegex } from '../utils/mongo-doc.js';
 
-/**
- * Public rows only. Pending, rejected, approved-but-unpublished, unpublished,
- * soft-deleted, and inactive-category rows fail this filter.
- */
 export const publicComedyWhere = {
   status: ComedyContentStatus.PUBLISHED,
   deletedAt: null,
   category: { isActive: true },
 } satisfies Prisma.ComedyContentWhereInput;
 
-export const publicComedySelect = {
-  id: true,
-  title: true,
-  description: true,
-  normalizedUrl: true,
-  platform: true,
-  externalId: true,
-  sourceCreatorName: true,
-  sourceCreatorUrl: true,
-  likeCount: true,
-  isFeatured: true,
-  featuredAt: true,
-  publishedAt: true,
-  category: {
-    select: { id: true, name: true, slug: true },
-  },
-} satisfies Prisma.ComedyContentSelect;
-
-export type PublicComedyRow = Prisma.ComedyContentGetPayload<{ select: typeof publicComedySelect }>;
+export type PublicComedyRow = {
+  id: string;
+  title: string;
+  description: string;
+  normalizedUrl: string;
+  platform: ComedySourcePlatform;
+  externalId: string;
+  sourceCreatorName: string | null;
+  sourceCreatorUrl: string | null;
+  likeCount: number;
+  isFeatured: boolean;
+  featuredAt: Date | null;
+  publishedAt: Date | null;
+  category: { id: string; name: string; slug: string };
+};
 
 export interface PublicComedyListQuery {
   skip: number;
@@ -38,43 +33,126 @@ export interface PublicComedyListQuery {
   orderBy: Prisma.ComedyContentOrderByWithRelationInput[];
 }
 
+export async function publicComedyMongoWhere(
+  extra?: Prisma.ComedyContentWhereInput,
+): Promise<Filter<MongoDoc>> {
+  const db = await getMongoDb();
+  const categoryWhere: Record<string, unknown> = { isActive: true };
+  const category = extra?.category as { slug?: string; isActive?: boolean } | undefined;
+  if (category?.slug) categoryWhere.slug = category.slug;
+  const categories = await db
+    .collection<MongoDoc>('comedy_categories')
+    .find(categoryWhere, { projection: { _id: 1 } })
+    .toArray();
+  const where: Filter<MongoDoc> = {
+    status: ComedyContentStatus.PUBLISHED,
+    deletedAt: null,
+    categoryId: { $in: categories.map((row) => String(row._id)) },
+  };
+  const title = extra?.title as { contains?: string } | undefined;
+  if (title?.contains)
+    where.title = { $regex: escapeRegex(title.contains), $options: 'i' };
+  if (extra?.isFeatured === true) where.isFeatured = true;
+  return where;
+}
+
+async function toPublic(doc: MongoDoc): Promise<PublicComedyRow> {
+  const category = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('comedy_categories')
+    .findOne({ _id: doc.categoryId });
+  return {
+    id: String(doc._id),
+    title: String(doc.title),
+    description: String(doc.description ?? ''),
+    normalizedUrl: String(doc.normalizedUrl),
+    platform: doc.platform as ComedySourcePlatform,
+    externalId: String(doc.externalId),
+    sourceCreatorName: (doc.sourceCreatorName as string | null) ?? null,
+    sourceCreatorUrl: (doc.sourceCreatorUrl as string | null) ?? null,
+    likeCount: Number(doc.likeCount ?? 0),
+    isFeatured: Boolean(doc.isFeatured),
+    featuredAt: (doc.featuredAt as Date | null) ?? null,
+    publishedAt: (doc.publishedAt as Date | null) ?? null,
+    category: {
+      id: String(category?._id ?? doc.categoryId),
+      name: String(category?.name ?? ''),
+      slug: String(category?.slug ?? ''),
+    },
+  };
+}
+
+function sortFrom(
+  orderBy: Prisma.ComedyContentOrderByWithRelationInput[],
+): Record<string, 1 | -1> {
+  const sort: Record<string, 1 | -1> = {};
+  for (const item of orderBy) {
+    if (item.likeCount) sort.likeCount = item.likeCount === 'asc' ? 1 : -1;
+    if (item.publishedAt) sort.publishedAt = item.publishedAt === 'asc' ? 1 : -1;
+    if (item.featuredAt) sort.featuredAt = item.featuredAt === 'asc' ? 1 : -1;
+    if (item.id) sort._id = item.id === 'asc' ? 1 : -1;
+  }
+  return Object.keys(sort).length > 0 ? sort : { publishedAt: -1, _id: 1 };
+}
+
 export class ComedyPublicRepository {
-  static async list(query: PublicComedyListQuery): Promise<{ rows: PublicComedyRow[]; totalCount: number }> {
-    const [rows, totalCount] = await Promise.all([
-      prisma.comedyContent.findMany({
-        where: query.where,
-        orderBy: query.orderBy,
-        skip: query.skip,
-        take: query.take,
-        select: publicComedySelect,
-      }),
-      prisma.comedyContent.count({ where: query.where }),
+  static async list(
+    query: PublicComedyListQuery,
+  ): Promise<{ rows: PublicComedyRow[]; totalCount: number }> {
+    const where = await publicComedyMongoWhere(query.where);
+    const collection = (await getMongoDb()).collection<MongoDoc>('comedy_contents');
+    const [docs, totalCount] = await Promise.all([
+      collection
+        .find(where)
+        .sort(sortFrom(query.orderBy))
+        .skip(query.skip)
+        .limit(query.take)
+        .toArray(),
+      collection.countDocuments(where),
     ]);
-    return { rows, totalCount };
+    return { rows: await Promise.all(docs.map(toPublic)), totalCount };
   }
 
   static async featured(limit: number): Promise<PublicComedyRow[]> {
-    return prisma.comedyContent.findMany({
-      where: { ...publicComedyWhere, isFeatured: true },
-      orderBy: [{ featuredAt: 'desc' }, { id: 'asc' }],
-      take: limit,
-      select: publicComedySelect,
+    const where = await publicComedyMongoWhere({
+      ...publicComedyWhere,
+      isFeatured: true,
     });
+    const docs = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('comedy_contents')
+      .find(where)
+      .sort({ featuredAt: -1, _id: 1 })
+      .limit(limit)
+      .toArray();
+    return Promise.all(docs.map(toPublic));
   }
 
   static async trendingCounts(
     since: Date,
     where: Prisma.ComedyContentWhereInput,
   ): Promise<Array<{ contentId: string; count: number }>> {
-    const grouped = await prisma.comedyLike.groupBy({
-      by: ['contentId'],
-      where: {
-        createdAt: { gte: since },
-        content: where,
-      },
-      _count: { _all: true },
-    });
-    return grouped.map((row) => ({ contentId: row.contentId, count: row._count._all }));
+    const contentWhere = await publicComedyMongoWhere(where);
+    const contents = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('comedy_contents')
+      .find(contentWhere, { projection: { _id: 1 } })
+      .toArray();
+    const ids = contents.map((row) => String(row._id));
+    if (ids.length === 0) return [];
+    const grouped = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('comedy_likes')
+      .aggregate<{ _id: string; count: number }>([
+        { $match: { createdAt: { $gte: since }, contentId: { $in: ids } } },
+        { $group: { _id: '$contentId', count: { $sum: 1 } } },
+      ])
+      .toArray();
+    return grouped.map((row) => ({ contentId: row._id, count: row.count }));
   }
 
   static async findPublicByIds(
@@ -82,17 +160,24 @@ export class ComedyPublicRepository {
     where: Prisma.ComedyContentWhereInput,
   ): Promise<PublicComedyRow[]> {
     if (ids.length === 0) return [];
-    return prisma.comedyContent.findMany({
-      where: { ...where, id: { in: ids } },
-      select: publicComedySelect,
-    });
+    const filter = await publicComedyMongoWhere(where);
+    const docs = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('comedy_contents')
+      .find({ ...filter, _id: { $in: ids } })
+      .toArray();
+    return Promise.all(docs.map(toPublic));
   }
 
   static async findPublicById(id: string): Promise<PublicComedyRow | null> {
-    return prisma.comedyContent.findFirst({
-      where: { ...publicComedyWhere, id },
-      select: publicComedySelect,
-    });
+    const where = await publicComedyMongoWhere();
+    const doc = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('comedy_contents')
+      .findOne({ ...where, _id: id });
+    return doc ? toPublic(doc) : null;
   }
 
   static async listActiveCategories(): Promise<
@@ -105,45 +190,49 @@ export class ComedyPublicRepository {
       publishedCount: number;
     }>
   > {
-    const rows = await prisma.comedyCategory.findMany({
-      where: { isActive: true },
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-      select: {
-        id: true,
-        name: true,
-        slug: true,
-        description: true,
-        sortOrder: true,
-        _count: {
-          select: {
-            content: { where: publicComedyWhere },
-          },
-        },
-      },
-    });
-    return rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      slug: row.slug,
-      description: row.description,
-      sortOrder: row.sortOrder,
-      publishedCount: row._count.content,
-    }));
+    const db = await getMongoDb();
+    const rows = await db
+      .collection<MongoDoc>('comedy_categories')
+      .find({ isActive: true })
+      .sort({ sortOrder: 1, name: 1 })
+      .toArray();
+    return Promise.all(
+      rows.map(async (row) => ({
+        id: String(row._id),
+        name: String(row.name),
+        slug: String(row.slug),
+        description: (row.description as string | null) ?? null,
+        sortOrder: Number(row.sortOrder ?? 0),
+        publishedCount: await db.collection<MongoDoc>('comedy_contents').countDocuments({
+          categoryId: row._id,
+          status: ComedyContentStatus.PUBLISHED,
+          deletedAt: null,
+        }),
+      })),
+    );
   }
 
-  static async likedContentIds(userId: string, contentIds: string[]): Promise<Set<string>> {
+  static async likedContentIds(
+    userId: string,
+    contentIds: string[],
+  ): Promise<Set<string>> {
     if (contentIds.length === 0) return new Set();
-    const rows = await prisma.comedyLike.findMany({
-      where: { userId, contentId: { in: contentIds } },
-      select: { contentId: true },
-    });
-    return new Set(rows.map((row) => row.contentId));
+    const rows = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('comedy_likes')
+      .find({ userId, contentId: { $in: contentIds } })
+      .toArray();
+    return new Set(rows.map((row) => String(row.contentId)));
   }
 }
 
 const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
 
-export function youtubeEmbed(platform: ComedySourcePlatform, externalId: string): {
+export function youtubeEmbed(
+  platform: ComedySourcePlatform,
+  externalId: string,
+): {
   embedPath: string | null;
   embedUrl: string | null;
 } {
@@ -156,8 +245,10 @@ export function youtubeEmbed(platform: ComedySourcePlatform, externalId: string)
   return { embedPath: null, embedUrl: null };
 }
 
-/** Public YouTube poster. Used when the highlight has no uploaded thumbnail. */
-export function youtubePosterUrl(platform: ComedySourcePlatform, externalId: string): string | null {
+export function youtubePosterUrl(
+  platform: ComedySourcePlatform,
+  externalId: string,
+): string | null {
   if (platform === ComedySourcePlatform.YOUTUBE && YOUTUBE_ID.test(externalId)) {
     return `https://i.ytimg.com/vi/${externalId}/hqdefault.jpg`;
   }

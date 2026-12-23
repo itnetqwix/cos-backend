@@ -8,3 +8,10 @@ export type MongoDoc = {
 export function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
+
+export function apiId<T extends { _id: string }>(
+  doc: T,
+): Omit<T, '_id'> & { id: string } {
+  const { _id, ...rest } = doc;
+  return { id: _id, ...rest };
+}

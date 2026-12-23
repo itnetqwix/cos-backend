@@ -1,5 +1,7 @@
-import { prisma } from '../config/database.js';
-import { Prisma } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
+import { escapeRegex } from '../utils/mongo-doc.js';
 
 export type TokeEntityType =
   'TESTER' | 'APPLICATION' | 'PRODUCT' | 'CATEGORY' | 'PROPOSAL' | 'REVIEW';
@@ -28,12 +30,7 @@ export interface ListTokeAuditQuery {
 export interface TokeAuditRow {
   id: string;
   actorId: string;
-  actor: {
-    id: string;
-    name: string;
-    email: string;
-    role: string;
-  };
+  actor: { id: string; name: string; email: string; role: string };
   entityType: string;
   entityId: string;
   action: string;
@@ -42,33 +39,21 @@ export interface TokeAuditRow {
   createdAt: Date;
 }
 
-const inMemoryAuditLogs: Array<CreateTokeAuditInput & { id: string; createdAt: Date }> =
-  [];
-
 export class TokeAuditRepository {
-  /** Record an audit entry. Never throws to avoid failing the primary business operation. */
   static async record(input: CreateTokeAuditInput): Promise<void> {
-    inMemoryAuditLogs.push({
-      ...input,
-      id: Math.random().toString(),
-      createdAt: new Date(),
-    });
     try {
-      await prisma.tokeAuditLog.create({
-        data: {
-          actorId: input.actorId,
-          entityType: input.entityType,
-          entityId: input.entityId,
-          action: input.action,
-          reason: input.reason ?? null,
-          details: input.details
-            ? (input.details as Prisma.InputJsonValue)
-            : Prisma.JsonNull,
-        },
+      await (await getMongoDb()).collection<MongoDoc>('toke_audit_logs').insertOne({
+        _id: randomUUID(),
+        actorId: input.actorId,
+        entityType: input.entityType,
+        entityId: input.entityId,
+        action: input.action,
+        reason: input.reason ?? null,
+        details: input.details ?? null,
+        createdAt: new Date(),
       });
     } catch (err) {
       if (process.env.NODE_ENV !== 'test') {
-        // Primary business transactions must not abort on telemetry / audit logging errors.
         console.error('Failed to record TokeAuditLog:', err);
       }
     }
@@ -77,69 +62,56 @@ export class TokeAuditRepository {
   static async listPage(
     query: ListTokeAuditQuery,
   ): Promise<{ rows: TokeAuditRow[]; total: number }> {
-    const where: Prisma.TokeAuditLogWhereInput = {};
-
-    if (query.entityType) {
-      where.entityType = query.entityType;
-    }
-    if (query.entityId) {
-      where.entityId = query.entityId;
-    }
-    if (query.actorId) {
-      where.actorId = query.actorId;
-    }
-    if (query.action) {
-      where.action = query.action;
-    }
+    const where: Record<string, unknown> = {};
+    if (query.entityType) where.entityType = query.entityType;
+    if (query.entityId) where.entityId = query.entityId;
+    if (query.actorId) where.actorId = query.actorId;
+    if (query.action) where.action = query.action;
     if (query.fromDate || query.toDate) {
       where.createdAt = {
-        ...(query.fromDate ? { gte: query.fromDate } : {}),
-        ...(query.toDate ? { lte: query.toDate } : {}),
+        ...(query.fromDate ? { $gte: query.fromDate } : {}),
+        ...(query.toDate ? { $lte: query.toDate } : {}),
       };
     }
     if (query.search) {
-      where.OR = [
-        { action: { contains: query.search, mode: 'insensitive' } },
-        { reason: { contains: query.search, mode: 'insensitive' } },
-        { entityId: { contains: query.search, mode: 'insensitive' } },
-        { actor: { name: { contains: query.search, mode: 'insensitive' } } },
-        { actor: { email: { contains: query.search, mode: 'insensitive' } } },
-      ];
+      const regex = { $regex: escapeRegex(query.search), $options: 'i' };
+      where.$or = [{ action: regex }, { reason: regex }, { entityId: regex }];
     }
-
-    const [total, rows] = await Promise.all([
-      prisma.tokeAuditLog.count({ where }),
-      prisma.tokeAuditLog.findMany({
-        where,
-        skip: query.skip ?? 0,
-        take: query.take ?? 20,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          actor: {
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              role: true,
-            },
-          },
-        },
-      }),
+    const collection = (await getMongoDb()).collection<MongoDoc>('toke_audit_logs');
+    const [total, docs] = await Promise.all([
+      collection.countDocuments(where),
+      collection
+        .find(where)
+        .sort({ createdAt: -1 })
+        .skip(query.skip ?? 0)
+        .limit(query.take ?? 20)
+        .toArray(),
     ]);
-
-    return {
-      total,
-      rows: rows.map((r) => ({
-        id: r.id,
-        actorId: r.actorId,
-        actor: r.actor,
-        entityType: r.entityType,
-        entityId: r.entityId,
-        action: r.action,
-        reason: r.reason,
-        details: r.details,
-        createdAt: r.createdAt,
-      })),
-    };
+    const rows = await Promise.all(
+      docs.map(async (row) => {
+        const actor = await (
+          await getMongoDb()
+        )
+          .collection<MongoDoc>('users')
+          .findOne({ _id: row.actorId });
+        return {
+          id: String(row._id),
+          actorId: String(row.actorId),
+          actor: {
+            id: String(actor?._id ?? row.actorId),
+            name: String(actor?.name ?? ''),
+            email: String(actor?.email ?? ''),
+            role: String(actor?.role ?? ''),
+          },
+          entityType: String(row.entityType),
+          entityId: String(row.entityId),
+          action: String(row.action),
+          reason: (row.reason as string | null) ?? null,
+          details: row.details ?? null,
+          createdAt: row.createdAt as Date,
+        };
+      }),
+    );
+    return { total, rows };
   }
 }

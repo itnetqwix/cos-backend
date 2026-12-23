@@ -1,7 +1,8 @@
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { ReviewStatus } from '@prisma/client';
 import { HTTP_STATUS } from '../config/constants.js';
-import { prisma } from '../config/database.js';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
 import { TesterApplicationRepository } from '../repositories/tester-application.repository.js';
 import {
   applicationIdParamSchema,
@@ -217,26 +218,30 @@ export class TesterApplicationController {
     const { id } = testerIdParamSchema.parse(request.params);
     const query = publicTesterQuerySchema.parse(request.query ?? {});
 
-    const user = await prisma.user.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        name: true,
-        testerStatus: true,
-        testerBio: true,
-        avatarObjectKey: true,
-      },
-    });
+    const userDoc = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('users')
+      .findOne({ _id: id });
+    const user = userDoc
+      ? {
+          id: String(userDoc._id),
+          name: userDoc.name,
+          testerStatus: userDoc.testerStatus,
+          testerBio: userDoc.testerBio ?? null,
+          avatarObjectKey: userDoc.avatarObjectKey ?? null,
+        }
+      : null;
 
     if (!user || user.testerStatus !== 'VERIFIED') {
       throw new NotFoundError('Verified tester profile not found');
     }
 
-    const application = await prisma.testerApplication.findFirst({
-      where: { userId: id, status: 'APPROVED' },
-      orderBy: { reviewedAt: 'desc' },
-      select: { experienceYears: true, preferredProductTypes: true },
-    });
+    const application = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('tester_applications')
+      .findOne({ userId: id, status: 'APPROVED' }, { sort: { reviewedAt: -1 } });
 
     const page = query.page;
     const limit = query.limit;
@@ -244,45 +249,91 @@ export class TesterApplicationController {
       testerId: id,
       status: ReviewStatus.PUBLISHED,
       deletedAt: null,
-      publishedRevisionId: { not: null },
+      publishedRevisionId: { $ne: null },
     };
-
-    const [total, reviews, scoreAgg] = await Promise.all([
-      prisma.productReview.count({ where }),
-      prisma.productReview.findMany({
-        where,
-        skip: (page - 1) * limit,
-        take: limit,
-        orderBy: [{ publishedAt: 'desc' }, { id: 'asc' }],
-        include: {
-          product: { include: { productType: true } },
-          categoryScores: { include: { category: true } },
-        },
-      }),
-      prisma.productReview.aggregate({
-        where,
-        _avg: { overallScore: true },
-      }),
+    const reviewCol = (await getMongoDb()).collection<MongoDoc>('product_reviews');
+    const [total, reviewDocs] = await Promise.all([
+      reviewCol.countDocuments(where),
+      reviewCol
+        .find(where)
+        .sort({ publishedAt: -1, _id: 1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .toArray(),
     ]);
+    const reviews = await Promise.all(
+      reviewDocs.map(async (row) => {
+        const product = await (
+          await getMongoDb()
+        )
+          .collection<MongoDoc>('products')
+          .findOne({ _id: row.productId });
+        const productType = product
+          ? await (
+              await getMongoDb()
+            )
+              .collection<MongoDoc>('product_types')
+              .findOne({ _id: product.productTypeId })
+          : null;
+        return {
+          id: String(row._id),
+          overallScore: Number(row.overallScore ?? 0),
+          durationSeconds: Number(row.durationSeconds ?? 0),
+          videoObjectKey: String(row.videoObjectKey),
+          videoUrl: String(row.videoUrl),
+          thumbnailUrl: (row.thumbnailUrl as string | null) ?? null,
+          dispensaryName: row.dispensaryName ?? null,
+          city: row.city ?? null,
+          state: row.state ?? null,
+          publishedAt: (row.publishedAt as Date | null) ?? null,
+          publishedRevisionId: (row.publishedRevisionId as string | null) ?? null,
+          product: {
+            id: String(product?._id ?? row.productId),
+            name: product?.name,
+            brandName: product?.brandName,
+            productTypeId: product?.productTypeId,
+            productType: {
+              name: productType?.name,
+              slug: productType?.slug,
+            },
+          },
+        };
+      }),
+    );
+    const scoreAgg = {
+      _avg: {
+        overallScore:
+          reviews.length > 0
+            ? reviews.reduce((sum, row) => sum + row.overallScore, 0) / reviews.length
+            : null,
+      },
+    };
 
     const revIds = reviews.flatMap((r) =>
       r.publishedRevisionId ? [r.publishedRevisionId] : [],
     );
     const revisions = revIds.length
-      ? await prisma.reviewRevision.findMany({ where: { id: { in: revIds } } })
+      ? await (
+          await getMongoDb()
+        )
+          .collection<MongoDoc>('review_revisions')
+          .find({ _id: { $in: revIds } })
+          .toArray()
       : [];
-    const revMap = new Map(revisions.map((rev) => [rev.id, rev]));
+    const revMap = new Map(revisions.map((rev) => [String(rev._id), rev]));
 
     const mappedReviews = await Promise.all(
       reviews.map(async (r) => {
         const rev = r.publishedRevisionId ? revMap.get(r.publishedRevisionId) : null;
-        const videoObjectKey = rev?.videoObjectKey ?? r.videoObjectKey;
-        const videoUrl = rev?.videoUrl ?? r.videoUrl;
-        const thumbnailUrl = rev?.thumbnailUrl ?? r.thumbnailUrl;
+        const videoObjectKey =
+          (rev?.videoObjectKey as string | undefined) ?? r.videoObjectKey;
+        const videoUrl = (rev?.videoUrl as string | undefined) ?? r.videoUrl;
+        const thumbnailUrl =
+          (rev?.thumbnailUrl as string | null | undefined) ?? r.thumbnailUrl;
         return {
           id: r.id,
-          overallScore: rev?.overallScore ?? r.overallScore,
-          durationSeconds: rev?.durationSeconds ?? r.durationSeconds,
+          overallScore: Number(rev?.overallScore ?? r.overallScore),
+          durationSeconds: Number(rev?.durationSeconds ?? r.durationSeconds),
           videoUrl: await playbackUrlForSubmission(videoObjectKey, videoUrl, {
             audience: 'public',
           }),

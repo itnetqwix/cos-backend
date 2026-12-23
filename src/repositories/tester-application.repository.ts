@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   Prisma,
   TesterApplication,
@@ -5,7 +6,10 @@ import {
   TesterAuditLog,
   TesterStatus,
 } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
+import { escapeRegex } from '../utils/mongo-doc.js';
+import { withMongoTransaction } from '../utils/mongo-tx.js';
 
 export interface CreateTesterApplicationInput {
   userId: string;
@@ -59,231 +63,250 @@ export interface ListTestersParams {
   take: number;
 }
 
+function asApp(doc: MongoDoc): TesterApplication {
+  const { _id, ...rest } = doc;
+  return { id: String(_id), ...rest } as unknown as TesterApplication;
+}
+
+async function userBrief(id: string) {
+  const row = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('users')
+    .findOne({ _id: id });
+  return row
+    ? {
+        id: String(row._id),
+        name: String(row.name),
+        email: String(row.email),
+        role: row.role,
+        testerStatus: row.testerStatus,
+        testerBio: row.testerBio ?? null,
+        avatarObjectKey: row.avatarObjectKey ?? null,
+        createdAt: row.createdAt,
+      }
+    : null;
+}
+
 export class TesterApplicationRepository {
   static async create(data: CreateTesterApplicationInput): Promise<TesterApplication> {
-    return prisma.testerApplication.create({
-      data: {
-        userId: data.userId,
-        status: TesterApplicationStatus.PENDING,
-        fullName: data.fullName,
-        email: data.email,
-        phoneNumber: data.phoneNumber,
-        avatarUrl: data.avatarUrl,
-        city: data.city,
-        state: data.state,
-        country: data.country ?? 'USA',
-        bio: data.bio,
-        experienceYears: data.experienceYears,
-        preferredProductTypes: data.preferredProductTypes ?? [],
-        languages: data.languages ?? [],
-        credentials: data.credentials,
-        sampleReviewUrl: data.sampleReviewUrl,
-        portfolioUrls: data.portfolioUrls ?? [],
-        applicantNotes: data.applicantNotes,
-      },
-    });
+    const now = new Date();
+    const doc = {
+      _id: randomUUID(),
+      userId: data.userId,
+      status: TesterApplicationStatus.PENDING,
+      fullName: data.fullName,
+      email: data.email,
+      phoneNumber: data.phoneNumber ?? null,
+      avatarUrl: data.avatarUrl ?? null,
+      city: data.city ?? null,
+      state: data.state ?? null,
+      country: data.country ?? 'USA',
+      bio: data.bio ?? null,
+      experienceYears: data.experienceYears ?? null,
+      preferredProductTypes: data.preferredProductTypes ?? [],
+      languages: data.languages ?? [],
+      credentials: data.credentials ?? null,
+      sampleReviewUrl: data.sampleReviewUrl ?? null,
+      portfolioUrls: data.portfolioUrls ?? [],
+      applicantNotes: data.applicantNotes ?? null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await (await getMongoDb()).collection<MongoDoc>('tester_applications').insertOne(doc);
+    return asApp(doc);
   }
 
   static async findActiveByUserId(userId: string): Promise<TesterApplication | null> {
-    return prisma.testerApplication.findFirst({
-      where: {
-        userId,
-        status: {
-          in: [
-            TesterApplicationStatus.PENDING,
-            TesterApplicationStatus.UNDER_REVIEW,
-            TesterApplicationStatus.NEEDS_INFORMATION,
-            TesterApplicationStatus.APPROVED,
-          ],
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-  }
-
-  static async findLatestByUserId(userId: string): Promise<TesterApplication | null> {
-    return prisma.testerApplication.findFirst({
-      where: { userId },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        reviewedBy: {
-          select: { id: true, name: true, email: true },
-        },
-        auditLogs: {
-          orderBy: { createdAt: 'desc' },
-          include: {
-            actor: { select: { id: true, name: true } },
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('tester_applications')
+      .findOne(
+        {
+          userId,
+          status: {
+            $in: [
+              TesterApplicationStatus.PENDING,
+              TesterApplicationStatus.UNDER_REVIEW,
+              TesterApplicationStatus.NEEDS_INFORMATION,
+              TesterApplicationStatus.APPROVED,
+            ],
           },
         },
-      },
-    });
+        { sort: { createdAt: -1 } },
+      );
+    return row ? asApp(row) : null;
+  }
+
+  static async findLatestByUserId(userId: string) {
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('tester_applications')
+      .findOne({ userId }, { sort: { createdAt: -1 } });
+    if (!row) return null;
+    return this.findById(String(row._id));
   }
 
   static async findById(id: string) {
-    return prisma.testerApplication.findUnique({
-      where: { id },
-      include: {
-        user: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            role: true,
-            testerStatus: true,
-            testerBio: true,
-            avatarObjectKey: true,
-            createdAt: true,
-          },
-        },
-        reviewedBy: {
-          select: { id: true, name: true, email: true },
-        },
-        auditLogs: {
-          orderBy: { createdAt: 'desc' },
-          include: {
-            actor: { select: { id: true, name: true } },
-          },
-        },
-      },
-    });
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('tester_applications')
+      .findOne({ _id: id });
+    if (!row) return null;
+    const audits = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('tester_audit_logs')
+      .find({ applicationId: id })
+      .sort({ createdAt: -1 })
+      .toArray();
+    return {
+      ...asApp(row),
+      user: await userBrief(String(row.userId)),
+      reviewedBy: row.reviewedById ? await userBrief(String(row.reviewedById)) : null,
+      auditLogs: await Promise.all(
+        audits.map(async (audit) => ({
+          id: String(audit._id),
+          ...audit,
+          actor: await userBrief(String(audit.actorId)),
+        })),
+      ),
+    };
   }
 
   static async update(
     id: string,
     data: Prisma.TesterApplicationUpdateInput,
-    tx?: Prisma.TransactionClient,
+    _tx?: unknown,
   ): Promise<TesterApplication> {
-    const client = tx ?? prisma;
-    return client.testerApplication.update({
-      where: { id },
-      data,
-    });
+    void _tx;
+    const patch = Object.fromEntries(
+      Object.entries(data as Record<string, unknown>).filter(
+        ([, value]) => value !== undefined,
+      ),
+    );
+    await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('tester_applications')
+      .updateOne({ _id: id }, { $set: { ...patch, updatedAt: new Date() } });
+    return asApp(
+      (await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('tester_applications')
+        .findOne({ _id: id }))!,
+    );
   }
 
   static async listApplicationsPage(params: ListApplicationsParams) {
-    const where: Prisma.TesterApplicationWhereInput = {};
-
-    if (params.status) {
-      where.status = params.status;
-    }
-
+    const where: Record<string, unknown> = {};
+    if (params.status) where.status = params.status;
     if (params.search) {
-      where.OR = [
-        { fullName: { contains: params.search, mode: 'insensitive' } },
-        { email: { contains: params.search, mode: 'insensitive' } },
-        { city: { contains: params.search, mode: 'insensitive' } },
-        { state: { contains: params.search, mode: 'insensitive' } },
+      const regex = { $regex: escapeRegex(params.search), $options: 'i' };
+      where.$or = [
+        { fullName: regex },
+        { email: regex },
+        { city: regex },
+        { state: regex },
       ];
     }
-
-    const [rows, total] = await Promise.all([
-      prisma.testerApplication.findMany({
-        where,
-        skip: params.skip,
-        take: params.take,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          user: {
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              testerStatus: true,
-            },
-          },
-          reviewedBy: {
-            select: { id: true, name: true },
-          },
-        },
-      }),
-      prisma.testerApplication.count({ where }),
+    const collection = (await getMongoDb()).collection<MongoDoc>('tester_applications');
+    const [docs, total] = await Promise.all([
+      collection
+        .find(where)
+        .sort({ createdAt: -1 })
+        .skip(params.skip)
+        .limit(params.take)
+        .toArray(),
+      collection.countDocuments(where),
     ]);
-
+    const rows = await Promise.all(
+      docs.map(async (row) => ({
+        ...asApp(row),
+        user: await userBrief(String(row.userId)),
+        reviewedBy: row.reviewedById ? await userBrief(String(row.reviewedById)) : null,
+      })),
+    );
     return { rows, total };
   }
 
   static async listTestersPage(params: ListTestersParams) {
-    const where: Prisma.UserWhereInput = {
+    const where: Record<string, unknown> = {
       testerStatus: params.status ?? {
-        in: [TesterStatus.VERIFIED, TesterStatus.SUSPENDED, TesterStatus.REVOKED],
+        $in: [TesterStatus.VERIFIED, TesterStatus.SUSPENDED, TesterStatus.REVOKED],
       },
     };
-
     if (params.search) {
-      where.OR = [
-        { name: { contains: params.search, mode: 'insensitive' } },
-        { email: { contains: params.search, mode: 'insensitive' } },
-      ];
+      const regex = { $regex: escapeRegex(params.search), $options: 'i' };
+      where.$or = [{ name: regex }, { email: regex }];
     }
-
-    const [rows, total] = await Promise.all([
-      prisma.user.findMany({
-        where,
-        skip: params.skip,
-        take: params.take,
-        orderBy: { updatedAt: 'desc' },
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          role: true,
-          testerStatus: true,
-          testerBio: true,
-          createdAt: true,
-          updatedAt: true,
-          _count: {
-            select: {
-              reviewsAuthored: true,
-            },
-          },
-          reviewsAuthored: {
-            where: { status: 'PUBLISHED' },
-            select: { overallScore: true },
-          },
-        },
-      }),
-      prisma.user.count({ where }),
+    const collection = (await getMongoDb()).collection<MongoDoc>('users');
+    const [docs, total] = await Promise.all([
+      collection
+        .find(where)
+        .sort({ updatedAt: -1 })
+        .skip(params.skip)
+        .limit(params.take)
+        .toArray(),
+      collection.countDocuments(where),
     ]);
-
-    const formattedRows = rows.map((user) => {
-      const publishedCount = user.reviewsAuthored.length;
-      const avgScore =
-        publishedCount > 0
-          ? Math.round(
-              (user.reviewsAuthored.reduce((acc, r) => acc + r.overallScore, 0) /
-                publishedCount) *
-                10,
-            ) / 10
-          : null;
-
-      const { reviewsAuthored: _ignored, ...cleanUser } = user;
-      void _ignored;
-
-      return {
-        ...cleanUser,
-        totalReviews: user._count.reviewsAuthored,
-        publishedReviews: publishedCount,
-        averageOverallScore: avgScore,
-      };
-    });
-
-    return { rows: formattedRows, total };
+    const rows = await Promise.all(
+      docs.map(async (user) => {
+        const reviews = await (
+          await getMongoDb()
+        )
+          .collection<MongoDoc>('product_reviews')
+          .find({ testerId: user._id, deletedAt: null })
+          .toArray();
+        const published = reviews.filter((row) => row.status === 'PUBLISHED');
+        const avgScore =
+          published.length > 0
+            ? Math.round(
+                (published.reduce((acc, row) => acc + Number(row.overallScore ?? 0), 0) /
+                  published.length) *
+                  10,
+              ) / 10
+            : null;
+        return {
+          id: String(user._id),
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          testerStatus: user.testerStatus,
+          testerBio: user.testerBio ?? null,
+          createdAt: user.createdAt,
+          updatedAt: user.updatedAt,
+          totalReviews: reviews.length,
+          publishedReviews: published.length,
+          averageOverallScore: avgScore,
+        };
+      }),
+    );
+    return { rows, total };
   }
 
   static async updateUserTesterStatus(
     userId: string,
     testerStatus: TesterStatus,
     testerBio?: string | null,
-    tx?: Prisma.TransactionClient,
+    _tx?: unknown,
   ) {
-    const client = tx ?? prisma;
-    return client.user.update({
-      where: { id: userId },
-      data: {
-        testerStatus,
-        ...(testerBio !== undefined ? { testerBio } : {}),
+    void _tx;
+    await (await getMongoDb()).collection<MongoDoc>('users').updateOne(
+      { _id: userId },
+      {
+        $set: {
+          testerStatus,
+          ...(testerBio !== undefined ? { testerBio } : {}),
+          updatedAt: new Date(),
+        },
       },
-    });
+    );
+    return userBrief(userId);
   }
 
   static async recordAuditLog(
@@ -295,24 +318,25 @@ export class TesterApplicationRepository {
       reason?: string | null;
       metadata?: Prisma.InputJsonValue;
     },
-    tx?: Prisma.TransactionClient,
+    _tx?: unknown,
   ): Promise<TesterAuditLog> {
-    const client = tx ?? prisma;
-    return client.testerAuditLog.create({
-      data: {
-        actorId: data.actorId,
-        targetUserId: data.targetUserId,
-        applicationId: data.applicationId,
-        action: data.action,
-        reason: data.reason,
-        metadata: data.metadata,
-      },
-    });
+    void _tx;
+    const doc = {
+      _id: randomUUID(),
+      actorId: data.actorId,
+      targetUserId: data.targetUserId,
+      applicationId: data.applicationId ?? null,
+      action: data.action,
+      reason: data.reason ?? null,
+      metadata: data.metadata ?? null,
+      createdAt: new Date(),
+    };
+    await (await getMongoDb()).collection<MongoDoc>('tester_audit_logs').insertOne(doc);
+    const { _id, ...rest } = doc;
+    return { id: _id, ...rest } as unknown as TesterAuditLog;
   }
 
-  static async transaction<T>(
-    fn: (tx: Prisma.TransactionClient) => Promise<T>,
-  ): Promise<T> {
-    return prisma.$transaction(fn);
+  static async transaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {
+    return withMongoTransaction((session) => fn(session));
   }
 }

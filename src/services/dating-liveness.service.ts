@@ -479,9 +479,11 @@ export class DatingLivenessService {
         clipUrl: await signedDatingVerificationUrl(item.clipObjectKey),
         profilePhotoUrls: await Promise.all(
           item.profile.photos
-            .filter((photo) => !isDatingVideoObjectKey(photo.objectKey))
+            .filter(
+              (photo: { objectKey: string }) => !isDatingVideoObjectKey(photo.objectKey),
+            )
             .slice(0, 3)
-            .map((photo) => signedDatingPhotoUrl(photo.objectKey)),
+            .map((photo: { objectKey: string }) => signedDatingPhotoUrl(photo.objectKey)),
         ),
       })),
     );

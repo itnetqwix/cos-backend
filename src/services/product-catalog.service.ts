@@ -1,6 +1,7 @@
 import { ProductApprovalStatus, ReviewStatus } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
-import { prisma } from '../config/database.js';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
 import {
   CreateProductInput,
   ProductCatalogRepository,
@@ -75,34 +76,44 @@ export class ProductCatalogService {
     }
 
     if (!forAdmin) {
-      const publishedReviews = await prisma.productReview.findMany({
-        where: {
+      const publishedDocs = await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('product_reviews')
+        .find({
           productId: id,
           status: ReviewStatus.PUBLISHED,
           deletedAt: null,
-        },
-        orderBy: { publishedAt: 'desc' },
-        select: {
-          id: true,
-          overallScore: true,
-          durationSeconds: true,
-          videoObjectKey: true,
-          videoUrl: true,
-          thumbnailUrl: true,
-          dispensaryName: true,
-          city: true,
-          state: true,
-          publishedAt: true,
-          tester: {
-            select: {
-              id: true,
-              name: true,
-              testerBio: true,
-              avatarObjectKey: true,
+        })
+        .sort({ publishedAt: -1 })
+        .toArray();
+      const publishedReviews = await Promise.all(
+        publishedDocs.map(async (row) => {
+          const tester = await (
+            await getMongoDb()
+          )
+            .collection<MongoDoc>('users')
+            .findOne({ _id: row.testerId });
+          return {
+            id: String(row._id),
+            overallScore: Number(row.overallScore ?? 0),
+            durationSeconds: Number(row.durationSeconds ?? 0),
+            videoObjectKey: String(row.videoObjectKey),
+            videoUrl: String(row.videoUrl),
+            thumbnailUrl: (row.thumbnailUrl as string | null) ?? null,
+            dispensaryName: (row.dispensaryName as string | null) ?? null,
+            city: (row.city as string | null) ?? null,
+            state: (row.state as string | null) ?? null,
+            publishedAt: (row.publishedAt as Date | null) ?? null,
+            tester: {
+              id: String(tester?._id ?? row.testerId),
+              name: String(tester?.name ?? ''),
+              testerBio: (tester?.testerBio as string | null) ?? null,
+              avatarObjectKey: (tester?.avatarObjectKey as string | null) ?? null,
             },
-          },
-        },
-      });
+          };
+        }),
+      );
 
       const publishedReviewsCount = publishedReviews.length;
       const averageOverallScore =

@@ -1,5 +1,8 @@
-import { Prisma, ProductApprovalStatus } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { randomUUID } from 'node:crypto';
+import { ProductApprovalStatus } from '@prisma/client';
+import { CASE_INSENSITIVE_COLLATION, getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
+import { escapeRegex } from '../utils/mongo-doc.js';
 
 export interface ProductListFilter {
   search?: string;
@@ -44,171 +47,156 @@ export interface UpdateProductInput {
   rejectionReason?: string | null;
 }
 
-const productTypeSelect = {
-  id: true,
-  name: true,
-  slug: true,
-  isActive: true,
-};
+async function userBrief(id: string | null | undefined) {
+  if (!id) return null;
+  const row = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('users')
+    .findOne({ _id: id });
+  return row
+    ? { id: String(row._id), name: String(row.name), email: String(row.email) }
+    : null;
+}
 
-const productDetailSelect = {
-  id: true,
-  name: true,
-  brandName: true,
-  productTypeId: true,
-  description: true,
-  imageUrl: true,
-  imageObjectKey: true,
-  strain: true,
-  batchNumber: true,
-  reportedThcPercent: true,
-  reportedCbdPercent: true,
-  isActive: true,
-  approvalStatus: true,
-  submittedById: true,
-  rejectionReason: true,
-  reviewedById: true,
-  reviewedAt: true,
-  createdAt: true,
-  updatedAt: true,
-  productType: {
-    select: productTypeSelect,
-  },
-  submittedBy: {
-    select: {
-      id: true,
-      name: true,
-      email: true,
-    },
-  },
-  reviewedBy: {
-    select: {
-      id: true,
-      name: true,
-      email: true,
-    },
-  },
-  _count: {
-    select: {
-      reviews: true,
-    },
-  },
-};
+async function toProduct(doc: MongoDoc) {
+  const [productType, submittedBy, reviewedBy, reviews] = await Promise.all([
+    (await getMongoDb())
+      .collection<MongoDoc>('product_types')
+      .findOne({ _id: doc.productTypeId }),
+    userBrief(doc.submittedById as string | null),
+    userBrief(doc.reviewedById as string | null),
+    (await getMongoDb()).collection<MongoDoc>('product_reviews').countDocuments({
+      productId: doc._id,
+    }),
+  ]);
+  return {
+    id: String(doc._id),
+    name: doc.name,
+    brandName: doc.brandName,
+    productTypeId: doc.productTypeId,
+    description: doc.description ?? null,
+    imageUrl: doc.imageUrl ?? null,
+    imageObjectKey: doc.imageObjectKey ?? null,
+    strain: doc.strain ?? null,
+    batchNumber: doc.batchNumber ?? null,
+    reportedThcPercent: doc.reportedThcPercent ?? null,
+    reportedCbdPercent: doc.reportedCbdPercent ?? null,
+    isActive: doc.isActive,
+    approvalStatus: doc.approvalStatus,
+    submittedById: doc.submittedById ?? null,
+    rejectionReason: doc.rejectionReason ?? null,
+    reviewedById: doc.reviewedById ?? null,
+    reviewedAt: doc.reviewedAt ?? null,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+    productType: productType
+      ? {
+          id: String(productType._id),
+          name: productType.name,
+          slug: productType.slug,
+          isActive: productType.isActive,
+        }
+      : null,
+    submittedBy,
+    reviewedBy,
+    _count: { reviews },
+  };
+}
 
 export class ProductCatalogRepository {
-  /**
-   * List all product types (e.g. Flower, Concentrate, Edible).
-   */
   static async listProductTypes(activeOnly = true) {
-    return prisma.productType.findMany({
-      where: activeOnly ? { isActive: true } : undefined,
-      orderBy: { name: 'asc' },
-      select: productTypeSelect,
-    });
+    const rows = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('product_types')
+      .find(activeOnly ? { isActive: true } : {})
+      .sort({ name: 1 })
+      .toArray();
+    return rows.map((row) => ({
+      id: String(row._id),
+      name: row.name,
+      slug: row.slug,
+      isActive: row.isActive,
+    }));
   }
 
-  /**
-   * Find product type by ID.
-   */
   static async findProductTypeById(id: string) {
-    return prisma.productType.findUnique({
-      where: { id },
-      select: productTypeSelect,
-    });
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('product_types')
+      .findOne({ _id: id });
+    return row
+      ? { id: String(row._id), name: row.name, slug: row.slug, isActive: row.isActive }
+      : null;
   }
 
-  /**
-   * Find product type by slug.
-   */
   static async findProductTypeBySlug(slug: string) {
-    return prisma.productType.findUnique({
-      where: { slug },
-      select: productTypeSelect,
-    });
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('product_types')
+      .findOne({ slug });
+    return row
+      ? { id: String(row._id), name: row.name, slug: row.slug, isActive: row.isActive }
+      : null;
   }
 
-  /**
-   * Find existing product with normalized brand, name and productTypeId to prevent duplicates.
-   */
   static async findDuplicate(
     brandName: string,
     name: string,
     productTypeId: string,
     excludeId?: string,
   ) {
-    const trimmedBrand = brandName.trim();
-    const trimmedName = name.trim();
-
-    return prisma.product.findFirst({
-      where: {
+    const row = await (await getMongoDb()).collection<MongoDoc>('products').findOne(
+      {
         productTypeId,
-        brandName: { equals: trimmedBrand, mode: 'insensitive' },
-        name: { equals: trimmedName, mode: 'insensitive' },
-        ...(excludeId ? { NOT: { id: excludeId } } : {}),
+        brandName: brandName.trim(),
+        name: name.trim(),
+        ...(excludeId ? { _id: { $ne: excludeId } } : {}),
       },
-      select: {
-        id: true,
-        name: true,
-        brandName: true,
-        productTypeId: true,
-        approvalStatus: true,
-        isActive: true,
-      },
-    });
+      { collation: CASE_INSENSITIVE_COLLATION },
+    );
+    return row
+      ? {
+          id: String(row._id),
+          name: row.name,
+          brandName: row.brandName,
+          productTypeId: row.productTypeId,
+          approvalStatus: row.approvalStatus,
+          isActive: row.isActive,
+        }
+      : null;
   }
 
-  /**
-   * Paginated product query with search and filters.
-   */
   static async listProducts(filter: ProductListFilter = {}) {
     const page = Math.max(1, filter.page ?? 1);
     const limit = Math.min(100, Math.max(1, filter.limit ?? 20));
     const skip = (page - 1) * limit;
-
-    const where: Prisma.ProductWhereInput = {};
-
-    if (filter.productTypeId) {
-      where.productTypeId = filter.productTypeId;
+    const where: Record<string, unknown> = {};
+    if (filter.productTypeId) where.productTypeId = filter.productTypeId;
+    if (filter.approvalStatus) where.approvalStatus = filter.approvalStatus;
+    if (filter.isActive !== undefined) where.isActive = filter.isActive;
+    if (filter.search?.trim()) {
+      const regex = { $regex: escapeRegex(filter.search.trim()), $options: 'i' };
+      where.$or = [{ name: regex }, { brandName: regex }, { strain: regex }];
     }
-
-    if (filter.approvalStatus) {
-      where.approvalStatus = filter.approvalStatus;
-    }
-
-    if (filter.isActive !== undefined) {
-      where.isActive = filter.isActive;
-    }
-
-    if (filter.search && filter.search.trim()) {
-      const search = filter.search.trim();
-      where.OR = [
-        { name: { contains: search, mode: 'insensitive' } },
-        { brandName: { contains: search, mode: 'insensitive' } },
-        { strain: { contains: search, mode: 'insensitive' } },
-      ];
-    }
-
     const orderField = filter.orderBy ?? 'name';
-    const orderDirection = filter.orderDirection ?? 'asc';
-    const orderBy: Prisma.ProductOrderByWithRelationInput = {
-      [orderField]: orderDirection,
-    };
-
-    const [items, totalCount] = await Promise.all([
-      prisma.product.findMany({
-        where,
-        skip,
-        take: limit,
-        orderBy,
-        select: productDetailSelect,
-      }),
-      prisma.product.count({ where }),
+    const direction = (filter.orderDirection ?? 'asc') === 'asc' ? 1 : -1;
+    const collection = (await getMongoDb()).collection<MongoDoc>('products');
+    const [docs, totalCount] = await Promise.all([
+      collection
+        .find(where)
+        .sort({ [orderField]: direction })
+        .skip(skip)
+        .limit(limit)
+        .toArray(),
+      collection.countDocuments(where),
     ]);
-
     const totalPages = Math.ceil(totalCount / limit);
-
     return {
-      items,
+      items: await Promise.all(docs.map(toProduct)),
       pagination: {
         totalCount,
         totalPages,
@@ -220,136 +208,108 @@ export class ProductCatalogRepository {
     };
   }
 
-  /**
-   * Find product by ID with full relations and review count.
-   */
   static async findProductById(id: string) {
-    return prisma.product.findUnique({
-      where: { id },
-      select: productDetailSelect,
-    });
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('products')
+      .findOne({ _id: id });
+    return row ? toProduct(row) : null;
   }
 
-  /**
-   * Create a new product.
-   */
   static async createProduct(data: CreateProductInput) {
-    return prisma.product.create({
-      data: {
-        name: data.name.trim(),
-        brandName: data.brandName.trim(),
-        productTypeId: data.productTypeId,
-        description: data.description ? data.description.trim() : null,
-        imageUrl: data.imageUrl ?? null,
-        imageObjectKey: data.imageObjectKey ?? null,
-        strain: data.strain ? data.strain.trim() : null,
-        batchNumber: data.batchNumber ? data.batchNumber.trim() : null,
-        reportedThcPercent: data.reportedThcPercent ?? null,
-        reportedCbdPercent: data.reportedCbdPercent ?? null,
-        isActive: data.isActive ?? true,
-        approvalStatus: data.approvalStatus ?? ProductApprovalStatus.APPROVED,
-        submittedById: data.submittedById ?? null,
-      },
-      select: productDetailSelect,
-    });
+    const type = await this.findProductTypeById(data.productTypeId);
+    if (!type) throw new Error('Product type not found');
+    const now = new Date();
+    const doc = {
+      _id: randomUUID(),
+      name: data.name.trim(),
+      brandName: data.brandName.trim(),
+      productTypeId: data.productTypeId,
+      description: data.description ? data.description.trim() : null,
+      imageUrl: data.imageUrl ?? null,
+      imageObjectKey: data.imageObjectKey ?? null,
+      strain: data.strain ? data.strain.trim() : null,
+      batchNumber: data.batchNumber ? data.batchNumber.trim() : null,
+      reportedThcPercent: data.reportedThcPercent ?? null,
+      reportedCbdPercent: data.reportedCbdPercent ?? null,
+      isActive: data.isActive ?? true,
+      approvalStatus: data.approvalStatus ?? ProductApprovalStatus.APPROVED,
+      submittedById: data.submittedById ?? null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await (await getMongoDb()).collection<MongoDoc>('products').insertOne(doc);
+    return toProduct(doc);
   }
 
-  /**
-   * Update an existing product.
-   */
   static async updateProduct(id: string, data: UpdateProductInput) {
-    return prisma.product.update({
-      where: { id },
-      data: {
-        ...(data.name !== undefined ? { name: data.name.trim() } : {}),
-        ...(data.brandName !== undefined ? { brandName: data.brandName.trim() } : {}),
-        ...(data.productTypeId !== undefined
-          ? { productTypeId: data.productTypeId }
-          : {}),
-        ...(data.description !== undefined
-          ? { description: data.description ? data.description.trim() : null }
-          : {}),
-        ...(data.imageUrl !== undefined ? { imageUrl: data.imageUrl } : {}),
-        ...(data.imageObjectKey !== undefined
-          ? { imageObjectKey: data.imageObjectKey }
-          : {}),
-        ...(data.strain !== undefined
-          ? { strain: data.strain ? data.strain.trim() : null }
-          : {}),
-        ...(data.batchNumber !== undefined
-          ? { batchNumber: data.batchNumber ? data.batchNumber.trim() : null }
-          : {}),
-        ...(data.reportedThcPercent !== undefined
-          ? { reportedThcPercent: data.reportedThcPercent }
-          : {}),
-        ...(data.reportedCbdPercent !== undefined
-          ? { reportedCbdPercent: data.reportedCbdPercent }
-          : {}),
-        ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
-        ...(data.approvalStatus !== undefined
-          ? { approvalStatus: data.approvalStatus }
-          : {}),
-        ...(data.rejectionReason !== undefined
-          ? { rejectionReason: data.rejectionReason }
-          : {}),
-      },
-      select: productDetailSelect,
-    });
+    const patch: Record<string, unknown> = { updatedAt: new Date() };
+    if (data.name !== undefined) patch.name = data.name.trim();
+    if (data.brandName !== undefined) patch.brandName = data.brandName.trim();
+    if (data.productTypeId !== undefined) patch.productTypeId = data.productTypeId;
+    if (data.description !== undefined)
+      patch.description = data.description ? data.description.trim() : null;
+    if (data.imageUrl !== undefined) patch.imageUrl = data.imageUrl;
+    if (data.imageObjectKey !== undefined) patch.imageObjectKey = data.imageObjectKey;
+    if (data.strain !== undefined) patch.strain = data.strain ? data.strain.trim() : null;
+    if (data.batchNumber !== undefined)
+      patch.batchNumber = data.batchNumber ? data.batchNumber.trim() : null;
+    if (data.reportedThcPercent !== undefined)
+      patch.reportedThcPercent = data.reportedThcPercent;
+    if (data.reportedCbdPercent !== undefined)
+      patch.reportedCbdPercent = data.reportedCbdPercent;
+    if (data.isActive !== undefined) patch.isActive = data.isActive;
+    if (data.approvalStatus !== undefined) patch.approvalStatus = data.approvalStatus;
+    if (data.rejectionReason !== undefined) patch.rejectionReason = data.rejectionReason;
+    await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('products')
+      .updateOne({ _id: id }, { $set: patch });
+    return this.findProductById(id);
   }
 
-  /**
-   * Approve a pending product.
-   */
   static async approveProduct(id: string, adminId: string) {
-    return prisma.product.update({
-      where: { id },
-      data: {
-        approvalStatus: ProductApprovalStatus.APPROVED,
-        isActive: true,
-        reviewedById: adminId,
-        reviewedAt: new Date(),
-        rejectionReason: null,
-      },
-      select: productDetailSelect,
+    return this.updateProduct(id, {
+      approvalStatus: ProductApprovalStatus.APPROVED,
+      isActive: true,
+      rejectionReason: null,
+    }).then(async (row) => {
+      await (
+        await getMongoDb()
+      )
+        .collection<MongoDoc>('products')
+        .updateOne(
+          { _id: id },
+          { $set: { reviewedById: adminId, reviewedAt: new Date() } },
+        );
+      return this.findProductById(id) ?? row;
     });
   }
 
-  /**
-   * Reject a pending product with reason.
-   */
   static async rejectProduct(id: string, adminId: string, reason: string) {
-    return prisma.product.update({
-      where: { id },
-      data: {
-        approvalStatus: ProductApprovalStatus.REJECTED,
-        isActive: false,
-        reviewedById: adminId,
-        reviewedAt: new Date(),
-        rejectionReason: reason.trim(),
+    await (await getMongoDb()).collection<MongoDoc>('products').updateOne(
+      { _id: id },
+      {
+        $set: {
+          approvalStatus: ProductApprovalStatus.REJECTED,
+          isActive: false,
+          reviewedById: adminId,
+          reviewedAt: new Date(),
+          rejectionReason: reason.trim(),
+          updatedAt: new Date(),
+        },
       },
-      select: productDetailSelect,
-    });
+    );
+    return this.findProductById(id);
   }
 
-  /**
-   * Safe deactivation / archive of product (preserves reviews).
-   */
   static async deactivateProduct(id: string) {
-    return prisma.product.update({
-      where: { id },
-      data: { isActive: false },
-      select: productDetailSelect,
-    });
+    return this.updateProduct(id, { isActive: false });
   }
 
-  /**
-   * Activate an archived product.
-   */
   static async activateProduct(id: string) {
-    return prisma.product.update({
-      where: { id },
-      data: { isActive: true },
-      select: productDetailSelect,
-    });
+    return this.updateProduct(id, { isActive: true });
   }
 }

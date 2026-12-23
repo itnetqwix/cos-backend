@@ -1,65 +1,86 @@
-import { Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
-import { discoverCandidateQuery } from './dating-discovery.query.js';
-import { DatingProfileRecord } from './dating-profile.repository.js';
+import { randomUUID } from 'node:crypto';
+import { birthDateBounds, boundingBox } from '../services/dating-geo.js';
+import { ValidationError } from '../utils/response.js';
+import { withMongoTransaction } from '../utils/mongo-tx.js';
+import { DISCOVER_SCORE } from './dating-discovery.query.js';
+import { datingCol, datingId, hydrateDatingProfile } from './dating-mongo.js';
+import type { DatingProfileRecord } from './dating-profile.repository.js';
 
-const matchInclude = {
-  profileLow: {
-    include: {
-      photos: { orderBy: { sortOrder: 'asc' as const } },
-      preferences: true,
-    },
-  },
-  profileHigh: {
-    include: {
-      photos: { orderBy: { sortOrder: 'asc' as const } },
-      preferences: true,
-    },
-  },
-  originatingLike: true,
-  conversation: true,
-} satisfies Prisma.DatingMatchInclude;
+export type DatingMatchRecord = {
+  id: string;
+  profileLowId: string;
+  profileHighId: string;
+  originatingLikeId: string | null;
+  isActive: boolean;
+  matchedAt: Date;
+  unmatchedAt: Date | null;
+  unmatchedById: string | null;
+  unmatchReason: string | null;
+  profileLow: DatingProfileRecord;
+  profileHigh: DatingProfileRecord;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  originatingLike: any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  conversation: any;
+};
 
-export type DatingMatchRecord = Prisma.DatingMatchGetPayload<{
-  include: typeof matchInclude;
-}>;
+async function hydrateMatch(id: string): Promise<DatingMatchRecord | null> {
+  const match = await (await datingCol('dating_matches')).findOne({ _id: id });
+  if (!match) return null;
+  const [profileLow, profileHigh, originatingLike, conversation] = await Promise.all([
+    hydrateDatingProfile(String(match.profileLowId)),
+    hydrateDatingProfile(String(match.profileHighId)),
+    match.originatingLikeId
+      ? (await datingCol('dating_likes')).findOne({ _id: match.originatingLikeId })
+      : null,
+    (await datingCol('dating_conversations')).findOne({ matchId: id }),
+  ]);
+  return {
+    ...(datingId(match) as unknown as DatingMatchRecord),
+    profileLow: profileLow!,
+    profileHigh: profileHigh!,
+    originatingLike: originatingLike ? datingId(originatingLike) : null,
+    conversation: conversation ? datingId(conversation) : null,
+  };
+}
 
 export class DatingMatchRepository {
-  static async findByPair(
-    profileLowId: string,
-    profileHighId: string,
-  ): Promise<DatingMatchRecord | null> {
-    return prisma.datingMatch.findUnique({
-      where: { profileLowId_profileHighId: { profileLowId, profileHighId } },
-      include: matchInclude,
-    });
+  static async findByPair(profileLowId: string, profileHighId: string) {
+    const row = await (
+      await datingCol('dating_matches')
+    ).findOne({ profileLowId, profileHighId });
+    return row ? hydrateMatch(String(row._id)) : null;
   }
 
-  static async findById(id: string): Promise<DatingMatchRecord | null> {
-    return prisma.datingMatch.findUnique({ where: { id }, include: matchInclude });
+  static async findById(id: string) {
+    return hydrateMatch(id);
   }
 
-  static async listForProfile(
-    profileId: string,
-    activeOnly: boolean,
-  ): Promise<DatingMatchRecord[]> {
-    return prisma.datingMatch.findMany({
-      where: {
+  static async listForProfile(profileId: string, activeOnly: boolean) {
+    const rows = await (
+      await datingCol('dating_matches')
+    )
+      .find({
         ...(activeOnly ? { isActive: true } : {}),
-        OR: [{ profileLowId: profileId }, { profileHighId: profileId }],
-      },
-      include: matchInclude,
-      orderBy: { matchedAt: 'desc' },
-    });
+        $or: [{ profileLowId: profileId }, { profileHighId: profileId }],
+      })
+      .sort({ matchedAt: -1 })
+      .toArray();
+    return Promise.all(rows.map((row) => hydrateMatch(String(row._id)))) as Promise<
+      DatingMatchRecord[]
+    >;
   }
 
   static async partnerIds(profileId: string): Promise<string[]> {
-    const rows = await prisma.datingMatch.findMany({
-      where: { OR: [{ profileLowId: profileId }, { profileHighId: profileId }] },
-      select: { profileLowId: true, profileHighId: true },
-    });
+    const rows = await (
+      await datingCol('dating_matches')
+    )
+      .find({ $or: [{ profileLowId: profileId }, { profileHighId: profileId }] })
+      .toArray();
     return rows.map((row) =>
-      row.profileLowId === profileId ? row.profileHighId : row.profileLowId,
+      row.profileLowId === profileId
+        ? String(row.profileHighId)
+        : String(row.profileLowId),
     );
   }
 
@@ -68,55 +89,83 @@ export class DatingMatchRepository {
     profileHighId: string;
     originatingLikeId: string;
     firstMessage: { senderProfileId: string; body: string } | null;
-  }): Promise<DatingMatchRecord> {
-    return prisma.$transaction(async (tx) => {
-      const match = await tx.datingMatch.create({
-        data: {
+  }) {
+    if (
+      data.profileLowId === data.profileHighId ||
+      data.profileLowId > data.profileHighId
+    ) {
+      throw new ValidationError('Dating match profiles are not in canonical order');
+    }
+    const matchId = randomUUID();
+    await withMongoTransaction(async (session) => {
+      const now = new Date();
+      await (
+        await datingCol('dating_matches')
+      ).insertOne(
+        {
+          _id: matchId,
           profileLowId: data.profileLowId,
           profileHighId: data.profileHighId,
           originatingLikeId: data.originatingLikeId,
+          isActive: true,
+          matchedAt: now,
+          unmatchedAt: null,
+          unmatchedById: null,
+          unmatchReason: null,
         },
-      });
-      const snippet = data.firstMessage?.body.slice(0, 255) ?? null;
-      const conversation = await tx.datingConversation.create({
-        data: {
-          matchId: match.id,
-          lastMessageAt: data.firstMessage ? new Date() : null,
-          lastMessageSnippet: snippet,
+        { session },
+      );
+      const conversationId = randomUUID();
+      await (
+        await datingCol('dating_conversations')
+      ).insertOne(
+        {
+          _id: conversationId,
+          matchId,
+          lastMessageAt: data.firstMessage ? now : null,
+          lastMessageSnippet: data.firstMessage?.body.slice(0, 255) ?? null,
+          createdAt: now,
         },
-      });
+        { session },
+      );
       if (data.firstMessage) {
-        await tx.datingMessage.create({
-          data: {
-            conversationId: conversation.id,
+        await (
+          await datingCol('dating_messages')
+        ).insertOne(
+          {
+            _id: randomUUID(),
+            conversationId,
             senderProfileId: data.firstMessage.senderProfileId,
             body: data.firstMessage.body,
+            isRead: false,
+            createdAt: now,
           },
-        });
+          { session },
+        );
       }
-      const created = await tx.datingMatch.findUniqueOrThrow({
-        where: { id: match.id },
-        include: matchInclude,
-      });
-      return created;
     });
+    return (await hydrateMatch(matchId))!;
   }
 
   static async unmatch(input: {
     id: string;
     unmatchedById: string;
     unmatchReason: string | null;
-  }): Promise<DatingMatchRecord> {
-    return prisma.datingMatch.update({
-      where: { id: input.id },
-      data: {
-        isActive: false,
-        unmatchedAt: new Date(),
-        unmatchedById: input.unmatchedById,
-        unmatchReason: input.unmatchReason,
+  }) {
+    await (
+      await datingCol('dating_matches')
+    ).updateOne(
+      { _id: input.id },
+      {
+        $set: {
+          isActive: false,
+          unmatchedAt: new Date(),
+          unmatchedById: input.unmatchedById,
+          unmatchReason: input.unmatchReason,
+        },
       },
-      include: matchInclude,
-    });
+    );
+    return (await hydrateMatch(input.id))!;
   }
 
   static async deactivatePair(
@@ -124,20 +173,40 @@ export class DatingMatchRepository {
     profileHighId: string,
     unmatchedById: string,
   ) {
-    const existing = await prisma.datingMatch.findUnique({
-      where: { profileLowId_profileHighId: { profileLowId, profileHighId } },
+    const existing = await (
+      await datingCol('dating_matches')
+    ).findOne({
+      profileLowId,
+      profileHighId,
     });
-    if (!existing || !existing.isActive) return existing;
-    return prisma.datingMatch.update({
-      where: { id: existing.id },
-      data: {
-        isActive: false,
-        unmatchedAt: new Date(),
-        unmatchedById,
-        unmatchReason: 'Blocked',
+    if (!existing || !existing.isActive) return existing ? datingId(existing) : existing;
+    await (
+      await datingCol('dating_matches')
+    ).updateOne(
+      { _id: existing._id },
+      {
+        $set: {
+          isActive: false,
+          unmatchedAt: new Date(),
+          unmatchedById,
+          unmatchReason: 'Blocked',
+        },
       },
-    });
+    );
+    return datingId(
+      (await (await datingCol('dating_matches')).findOne({ _id: existing._id }))!,
+    );
   }
+}
+
+function miles(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (value: number) => (value * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(2 * 3958.8 * Math.asin(Math.min(1, Math.sqrt(a))));
 }
 
 export class DatingDiscoveryRepository {
@@ -147,24 +216,142 @@ export class DatingDiscoveryRepository {
     take: number;
     now?: Date;
   }) {
-    const include = {
-      photos: { orderBy: { sortOrder: 'asc' as const } },
-      preferences: true,
-    } satisfies Prisma.DatingProfileInclude;
-    const query = discoverCandidateQuery(input);
-    const [idRows, totals] = await Promise.all([
-      prisma.$queryRaw<Array<{ id: string }>>(query.list),
-      prisma.$queryRaw<Array<{ total: number }>>(query.count),
+    const preferences = input.viewer.preferences;
+    if (!preferences) throw new ValidationError('Dating preferences are missing');
+    const viewerId = input.viewer.id;
+    const [likes, matches, blocks, incoming] = await Promise.all([
+      (await datingCol('dating_likes')).find({ senderProfileId: viewerId }).toArray(),
+      (await datingCol('dating_matches'))
+        .find({ $or: [{ profileLowId: viewerId }, { profileHighId: viewerId }] })
+        .toArray(),
+      (await datingCol('dating_blocks'))
+        .find({ $or: [{ blockerProfileId: viewerId }, { blockedProfileId: viewerId }] })
+        .toArray(),
+      (await datingCol('dating_likes'))
+        .find({ receiverProfileId: viewerId, isPass: false })
+        .toArray(),
     ]);
-    const ids = idRows.map((row) => row.id);
-    const total = Number(totals[0]?.total ?? 0);
-    if (ids.length === 0) return { total, rows: [] };
-    const rows = await prisma.datingProfile.findMany({
-      where: { id: { in: ids } },
-      include,
-    });
-    const order = new Map(ids.map((id, index) => [id, index]));
-    rows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-    return { total, rows };
+    const excluded = new Set<string>([
+      ...likes.map((row) => String(row.receiverProfileId)),
+      ...matches.map((row) =>
+        row.profileLowId === viewerId
+          ? String(row.profileHighId)
+          : String(row.profileLowId),
+      ),
+      ...blocks.map((row) =>
+        row.blockerProfileId === viewerId
+          ? String(row.blockedProfileId)
+          : String(row.blockerProfileId),
+      ),
+    ]);
+    const likedViewer = new Set(incoming.map((row) => String(row.senderProfileId)));
+    const docs = await (
+      await datingCol('dating_profiles')
+    )
+      .find({ status: 'ACTIVE', _id: { $ne: viewerId } })
+      .toArray();
+    const now = input.now ?? new Date();
+    const ranked = docs
+      .filter((profile) => {
+        if (excluded.has(String(profile._id))) return false;
+        if (profile.isIncognito && !likedViewer.has(String(profile._id))) return false;
+        if (preferences.ageDealbreaker) {
+          const bounds = birthDateBounds(preferences.minAge, preferences.maxAge, now);
+          const birth = profile.birthDate as Date | null;
+          const ageOk =
+            (birth != null &&
+              birth > bounds.earliestExclusive &&
+              birth <= bounds.latestInclusive) ||
+            (profile.statedAge != null &&
+              profile.statedAge >= preferences.minAge &&
+              profile.statedAge <= preferences.maxAge);
+          if (!ageOk) return false;
+        }
+        if (
+          preferences.genderDealbreaker &&
+          !preferences.targetGenders.includes(String(profile.gender))
+        ) {
+          return false;
+        }
+        if (
+          preferences.cannabisHabitsDealbreaker &&
+          preferences.cannabisHabitsFilter.length > 0 &&
+          !(profile.consumptionHabits as string[] | undefined)?.some((habit) =>
+            preferences.cannabisHabitsFilter.includes(habit),
+          )
+        ) {
+          return false;
+        }
+        if (
+          preferences.intentionsDealbreaker &&
+          preferences.intentionsFilter.length > 0 &&
+          !preferences.intentionsFilter.includes(String(profile.datingIntention))
+        ) {
+          return false;
+        }
+        if (preferences.verifiedOnly && profile.verificationStatus !== 'VERIFIED')
+          return false;
+        if (
+          preferences.distanceDealbreaker &&
+          input.viewer.latitudeFuzzy != null &&
+          input.viewer.longitudeFuzzy != null
+        ) {
+          if (profile.latitudeFuzzy == null || profile.longitudeFuzzy == null)
+            return false;
+          const box = boundingBox(
+            input.viewer.latitudeFuzzy,
+            input.viewer.longitudeFuzzy,
+            preferences.maxDistanceMiles,
+          );
+          if (
+            profile.latitudeFuzzy < box.minLat ||
+            profile.latitudeFuzzy > box.maxLat ||
+            profile.longitudeFuzzy < box.minLng ||
+            profile.longitudeFuzzy > box.maxLng
+          ) {
+            return false;
+          }
+          if (
+            miles(
+              input.viewer.latitudeFuzzy,
+              input.viewer.longitudeFuzzy,
+              Number(profile.latitudeFuzzy),
+              Number(profile.longitudeFuzzy),
+            ) > preferences.maxDistanceMiles
+          ) {
+            return false;
+          }
+        }
+        void now;
+        return true;
+      })
+      .map((profile) => {
+        const score =
+          (preferences.targetGenders.includes(String(profile.gender))
+            ? DISCOVER_SCORE.gender
+            : 0) +
+          (preferences.intentionsFilter.includes(String(profile.datingIntention))
+            ? DISCOVER_SCORE.intention
+            : 0) +
+          (preferences.cannabisHabitsFilter.length === 0 ||
+          (profile.consumptionHabits as string[] | undefined)?.some((habit) =>
+            preferences.cannabisHabitsFilter.includes(habit),
+          )
+            ? DISCOVER_SCORE.habit
+            : 0) +
+          (!preferences.verifiedOnly && profile.verificationStatus === 'VERIFIED'
+            ? DISCOVER_SCORE.verified
+            : 0);
+        return { id: String(profile._id), score, createdAt: profile.createdAt as Date };
+      })
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        const created = b.createdAt.getTime() - a.createdAt.getTime();
+        if (created !== 0) return created;
+        return a.id < b.id ? -1 : 1;
+      });
+    const page = ranked.slice(input.skip, input.skip + input.take);
+    const rows = await Promise.all(page.map((row) => hydrateDatingProfile(row.id)));
+    return { total: ranked.length, rows: rows.filter(Boolean) };
   }
 }

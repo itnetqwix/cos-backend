@@ -1,180 +1,203 @@
+import { randomUUID } from 'node:crypto';
 import {
   PotcastsRecordingProcessingStatus,
   PotcastsReplayPublication,
-  Prisma,
 } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
+import { withMongoTransaction } from '../utils/mongo-tx.js';
+import { potCol, potId } from './potcasts-mongo.js';
 
-const recordingInclude = {
-  session: { select: { status: true, livekitRoomName: true } },
-  episode: { select: { title: true } },
-} satisfies Prisma.PotcastsRecordingInclude;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type RecordingRow = any;
 
-export type RecordingRow = Prisma.PotcastsRecordingGetPayload<{
-  include: typeof recordingInclude;
-}>;
-
-function isUnique(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { code: string }).code === 'P2002'
-  );
+async function hydrate(filter: Record<string, unknown>): Promise<RecordingRow | null> {
+  const row = await (await potCol('potcasts_recordings')).findOne(filter);
+  if (!row) return null;
+  const [session, episode] = await Promise.all([
+    (await potCol('potcasts_live_sessions')).findOne({ _id: row.sessionId }),
+    (await potCol('potcasts_episodes')).findOne({ _id: row.episodeId }),
+  ]);
+  return {
+    ...potId(row),
+    session: session
+      ? { status: session.status, livekitRoomName: session.livekitRoomName ?? null }
+      : null,
+    episode: episode ? { title: episode.title } : null,
+  };
 }
 
 export class PotcastsRecordingRepository {
   static findBySession(sessionId: string) {
-    return prisma.potcastsRecording.findUnique({
-      where: { sessionId },
-      include: recordingInclude,
-    });
+    return hydrate({ sessionId });
   }
-
   static findByEpisode(episodeId: string) {
-    return prisma.potcastsRecording.findUnique({
-      where: { episodeId },
-      include: recordingInclude,
-    });
+    return hydrate({ episodeId });
   }
-
   static findByEgressId(egressId: string) {
-    return prisma.potcastsRecording.findUnique({
-      where: { egressId },
-      include: recordingInclude,
-    });
+    return hydrate({ egressId });
   }
 
-  static createPending(input: { sessionId: string; episodeId: string }) {
-    return prisma.potcastsRecording.upsert({
-      where: { sessionId: input.sessionId },
-      create: {
-        sessionId: input.sessionId,
-        episodeId: input.episodeId,
-        processingStatus: PotcastsRecordingProcessingStatus.PENDING,
-        publication: PotcastsReplayPublication.UNPUBLISHED,
-      },
-      update: {},
-      include: recordingInclude,
+  static async createPending(input: { sessionId: string; episodeId: string }) {
+    const existing = await hydrate({ sessionId: input.sessionId });
+    if (existing) return existing;
+    await (
+      await potCol('potcasts_recordings')
+    ).insertOne({
+      _id: randomUUID(),
+      sessionId: input.sessionId,
+      episodeId: input.episodeId,
+      processingStatus: PotcastsRecordingProcessingStatus.PENDING,
+      publication: PotcastsReplayPublication.UNPUBLISHED,
+      attemptCount: 0,
+      interrupted: false,
+      egressId: null,
+      createdAt: new Date(),
     });
+    return hydrate({ sessionId: input.sessionId });
   }
 
-  static claimFirstAttempt(id: string, objectKey: string) {
-    return prisma.potcastsRecording.updateMany({
-      where: {
-        id,
+  static async claimFirstAttempt(id: string, objectKey: string) {
+    const result = await (
+      await potCol('potcasts_recordings')
+    ).updateMany(
+      {
+        _id: id,
         egressId: null,
         attemptCount: 0,
         interrupted: false,
         processingStatus: PotcastsRecordingProcessingStatus.PENDING,
       },
-      data: {
-        attemptCount: 1,
-        objectKey,
-        processingStatus: PotcastsRecordingProcessingStatus.STARTING,
-        failureReason: null,
+      {
+        $set: {
+          attemptCount: 1,
+          objectKey,
+          processingStatus: PotcastsRecordingProcessingStatus.STARTING,
+          failureReason: null,
+        },
       },
-    });
+    );
+    return { count: result.modifiedCount };
   }
 
-  static claimRetry(id: string) {
-    return prisma.potcastsRecording.updateMany({
-      where: {
-        id,
+  static async claimRetry(id: string) {
+    const result = await (
+      await potCol('potcasts_recordings')
+    ).updateMany(
+      {
+        _id: id,
         interrupted: false,
         processingStatus: PotcastsRecordingProcessingStatus.FAILED,
       },
-      data: {
-        attemptCount: { increment: 1 },
-        processingStatus: PotcastsRecordingProcessingStatus.STARTING,
-        failureReason: null,
-        egressId: null,
-        completedAt: null,
+      {
+        $inc: { attemptCount: 1 },
+        $set: {
+          processingStatus: PotcastsRecordingProcessingStatus.STARTING,
+          failureReason: null,
+          egressId: null,
+          completedAt: null,
+        },
       },
-    });
+    );
+    return { count: result.modifiedCount };
   }
 
-  static setObjectKey(id: string, objectKey: string) {
-    return prisma.potcastsRecording.update({
-      where: { id },
-      data: { objectKey },
-      include: recordingInclude,
-    });
+  static async setObjectKey(id: string, objectKey: string) {
+    await (
+      await potCol('potcasts_recordings')
+    ).updateOne({ _id: id }, { $set: { objectKey } });
+    return hydrate({ _id: id });
   }
 
-  static saveEgress(
+  static async saveEgress(
     id: string,
     egressId: string,
     processingStatus: PotcastsRecordingProcessingStatus,
   ) {
-    return prisma.potcastsRecording.update({
-      where: { id },
-      data: {
-        egressId,
-        processingStatus,
-        startedAt: new Date(),
-        failureReason: null,
+    await (
+      await potCol('potcasts_recordings')
+    ).updateOne(
+      { _id: id },
+      {
+        $set: {
+          egressId,
+          processingStatus,
+          startedAt: new Date(),
+          failureReason: null,
+        },
       },
-      include: recordingInclude,
-    });
+    );
+    return hydrate({ _id: id });
   }
 
-  static markFailed(id: string, failureReason: string) {
-    return prisma.potcastsRecording.updateMany({
-      where: {
-        id,
-        processingStatus: { not: PotcastsRecordingProcessingStatus.COMPLETE },
+  static async markFailed(id: string, failureReason: string) {
+    const result = await (
+      await potCol('potcasts_recordings')
+    ).updateMany(
+      { _id: id, processingStatus: { $ne: PotcastsRecordingProcessingStatus.COMPLETE } },
+      {
+        $set: {
+          processingStatus: PotcastsRecordingProcessingStatus.FAILED,
+          failureReason,
+        },
       },
-      data: {
-        processingStatus: PotcastsRecordingProcessingStatus.FAILED,
-        failureReason,
-      },
-    });
+    );
+    return { count: result.modifiedCount };
   }
 
-  static markStopping(id: string) {
-    return prisma.potcastsRecording.updateMany({
-      where: {
-        id,
+  static async markStopping(id: string) {
+    const result = await (
+      await potCol('potcasts_recordings')
+    ).updateMany(
+      {
+        _id: id,
         processingStatus: {
-          in: [
+          $in: [
             PotcastsRecordingProcessingStatus.PENDING,
             PotcastsRecordingProcessingStatus.STARTING,
             PotcastsRecordingProcessingStatus.RECORDING,
           ],
         },
       },
-      data: { processingStatus: PotcastsRecordingProcessingStatus.STOPPING },
-    });
+      { $set: { processingStatus: PotcastsRecordingProcessingStatus.STOPPING } },
+    );
+    return { count: result.modifiedCount };
   }
 
-  static markInterrupted(id: string) {
-    return prisma.potcastsRecording.update({
-      where: { id },
-      data: {
-        interrupted: true,
-        publication: PotcastsReplayPublication.UNPUBLISHED,
-        publishedAt: null,
+  static async markInterrupted(id: string) {
+    await (
+      await potCol('potcasts_recordings')
+    ).updateOne(
+      { _id: id },
+      {
+        $set: {
+          interrupted: true,
+          publication: PotcastsReplayPublication.UNPUBLISHED,
+          publishedAt: null,
+        },
       },
-      include: recordingInclude,
-    });
+    );
+    return hydrate({ _id: id });
   }
 
-  static setPublication(input: {
+  static async setPublication(input: {
     id: string;
     publication: PotcastsReplayPublication;
     publishedById: string | null;
     publishedAt: Date | null;
   }) {
-    return prisma.potcastsRecording.update({
-      where: { id: input.id },
-      data: {
-        publication: input.publication,
-        publishedById: input.publishedById,
-        publishedAt: input.publishedAt,
+    await (
+      await potCol('potcasts_recordings')
+    ).updateOne(
+      { _id: input.id },
+      {
+        $set: {
+          publication: input.publication,
+          publishedById: input.publishedById,
+          publishedAt: input.publishedAt,
+        },
       },
-      include: recordingInclude,
-    });
+    );
+    return hydrate({ _id: input.id });
   }
 
   static async commitEvent(input: {
@@ -188,30 +211,40 @@ export class PotcastsRecordingRepository {
     } | null;
   }): Promise<'duplicate' | 'applied'> {
     try {
-      return await prisma.$transaction(async (tx): Promise<'duplicate' | 'applied'> => {
-        await tx.potcastsRecordingEvent.create({
-          data: {
+      return await withMongoTransaction(async (session) => {
+        await (
+          await potCol('potcasts_recording_events')
+        ).insertOne(
+          {
+            _id: randomUUID(),
             recordingId: input.recordingId,
             eventId: input.eventId,
             kind: input.kind,
+            createdAt: new Date(),
           },
-        });
+          { session },
+        );
         if (!input.next) return 'applied';
-        await tx.potcastsRecording.updateMany({
-          where: {
-            id: input.recordingId,
-            processingStatus: { not: PotcastsRecordingProcessingStatus.COMPLETE },
+        await (
+          await potCol('potcasts_recordings')
+        ).updateMany(
+          {
+            _id: input.recordingId,
+            processingStatus: { $ne: PotcastsRecordingProcessingStatus.COMPLETE },
           },
-          data: {
-            processingStatus: input.next.processingStatus,
-            failureReason: input.next.failureReason,
-            completedAt: input.next.completedAt,
+          {
+            $set: {
+              processingStatus: input.next.processingStatus,
+              failureReason: input.next.failureReason,
+              completedAt: input.next.completedAt,
+            },
           },
-        });
-        return 'applied';
+          { session },
+        );
+        return 'applied' as const;
       });
     } catch (error) {
-      if (isUnique(error)) return 'duplicate';
+      if (isDuplicateKeyError(error)) return 'duplicate';
       throw error;
     }
   }
