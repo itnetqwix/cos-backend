@@ -7,7 +7,7 @@ Locked for Phase 4–6. Do not invent alternate names.
 | Item | Staging now | Production target |
 |---|---|---|
 | Project | `Ripskis` | `Ripskis` |
-| Cluster | `Cluster0` (M0, keep; MCP cannot rename) | `ripskis-production` |
+| Cluster | `Cluster0` (M0, `AP_SOUTH_1`; Atlas cannot rename in place; do not recreate) | `ripskis-production` in `us-east-2` |
 | Database | `ripskis_staging` | `ripskis_production` |
 
 Do not use `DevDudes` or `NetQwix` projects or clusters.
@@ -34,9 +34,9 @@ Do not use `DevDudes` or `NetQwix` projects or clusters.
 
 ## Migration scripts
 
-- Path: `scripts/mongodb-migration/01_<step>.ts`, `02_<step>.ts`, …
+- Path: `scripts/mongodb-migration/00_verify_connection.ts`, `01_create_indexes.ts`, then `02_<step>.ts`, …
 - Idempotent
-- `--dry-run` required
+- `--dry-run` required for mutating scripts
 
 ## Environment variables
 

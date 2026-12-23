@@ -21,7 +21,7 @@ Audit method: AWS SSM `AWS-RunShellScript` on `i-048289e22182b423a`. No process 
 | PM2 process | `ripskis-backend` **online** |
 | PM2 script | `/home/ubuntu/cos-backend/dist/server.js` |
 | PM2 interpreter | `node` |
-| PM2 restarts | `1836` (investigate before cutover; not changed in this audit) |
+| PM2 restarts | `1836` historical `restart_time`; current process online, `unstable_restarts=0`, RSS ~114 MiB |
 | PM2 ecosystem | `ecosystem.config.cjs`: name `ripskis-backend`, `cwd` `/home/ubuntu/cos-backend`, `PORT=5000`, `NODE_ENV=production` |
 | Nginx site | `/etc/nginx/sites-enabled/ripskis-api` |
 | Nginx server_name | `api.ripskis.com` |
@@ -33,7 +33,7 @@ Audit method: AWS SSM `AWS-RunShellScript` on `i-048289e22182b423a`. No process 
 | Ubuntu crontab | none |
 | Root crontab | none |
 | `/etc/cron.d` | `certbot`, `e2scrub_all`, `sysstat` |
-| Pledge month cron | **not present** on this host |
+| Pledge month cron | **not present**. Keep manual (`npm run pledge-month`) until a schedule is explicitly approved. |
 
 ### `.env` variable names only
 
@@ -46,7 +46,7 @@ Audit method: AWS SSM `AWS-RunShellScript` on `i-048289e22182b423a`. No process 
 | Item | Value |
 |---|---|
 | Atlas project | `Ripskis` |
-| Staging cluster | `Cluster0` (M0, currently `AP_SOUTH_1`). MCP cannot rename it. |
+| Staging cluster | `Cluster0` (M0, currently `AP_SOUTH_1`). Rename to `ripskis-staging` is unsupported. Keep `Cluster0`. Do not delete or recreate it. |
 | Production cluster name | `ripskis-production` |
 | **Production region** | **`us-east-2` (Ohio)** — match EC2 and avoid cross-region latency with the current M0 `AP_SOUTH_1` staging cluster |
 | Staging DB | `ripskis_staging` |
@@ -72,6 +72,15 @@ Atlas allowlist now:
 - 75 collections created
 - 129 non-unique `idx_*` indexes created
 - Unique, partial unique, and collation indexes are **not** created: Atlas MCP `create-index` cannot set `unique`, `partialFilterExpression`, or collation. A later driver script with `MONGODB_URI` is required. Do not treat current `uidx_*` names as applied.
+
+## Pre-cutover host risks
+
+These are documented only. No cleanup, logrotate install, or PM2 change was made.
+
+1. **PM2 restarts (`1836`)**: current process is online and not in an unstable restart loop. Kernel logs show OOM kills on 20 Nov 2026 during `npm ci` / `node` on this 909 MiB host. Investigate remaining historical restarts before cutover. Do not treat RAM pressure as the only cause.
+2. **Join-window errors**: PM2 error log is dominated by caught POTCasts join-window Prisma connection failures to Neon. Those errors are logged every 30s and inflate logs; they are not an uncaught crash by themselves.
+3. **Disk 83%**: `/home/ubuntu` is about 1.7G (`/.pm2` ~196M, app ~312M, `.npm` ~501M). Plan log rotation and cache cleanup before cutover. `pm2-logrotate` is not installed.
+4. **`pledge-month`**: no crontab entry. Remain manual unless a post-migration schedule is approved.
 
 ## Cutover
 

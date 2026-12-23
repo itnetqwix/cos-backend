@@ -15,7 +15,7 @@ Single source of truth. Status values only:
 | Atlas IP allowlist for EC2 `18.116.186.37/32` | Ready |
 | `ripskis_staging` database + 75 collections | Ready |
 | `ripskis_staging` non-unique `idx_*` indexes | Ready |
-| Unique / partial unique / collation indexes | Blocked — Atlas MCP cannot set those options |
+| Unique / partial unique / collation indexes | Script ready: `scripts/mongodb-migration/01_create_indexes.ts`. Live apply blocked until `MONGODB_URI` is set locally. |
 | Neon `cos-backend` catalog audit | Blocked — quota exceeded |
 | `ripskis_production` | Not created |
 

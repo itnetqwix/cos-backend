@@ -1,6 +1,6 @@
 # MongoDB Schema Design
 
-Status: Phase 4 draft. `ripskis_staging` and 75 collections exist. Non-unique `idx_*` indexes exist. Unique, partial unique, and collation indexes are not applied yet because Atlas MCP cannot set those options.
+Status: Phase 4 draft. `ripskis_staging` and 75 collections exist. Non-unique `idx_*` indexes exist. Unique, partial unique, and collation indexes are created by `scripts/mongodb-migration/01_create_indexes.ts` once `MONGODB_URI` is available.
 Cluster: Atlas project `Ripskis`, cluster `Cluster0` (M0, MongoDB 8.0.40, AWS `AP_SOUTH_1`, 3-node replica set, state IDLE).
 Rename: Atlas MCP cannot rename an existing cluster. Keep `Cluster0` for staging. Production target name: `ripskis-production`.
 
