@@ -1,6 +1,5 @@
 import {
   CreatorActivityAction,
-  Prisma,
   Role,
   SubmissionStatus,
   VideoDomain,
@@ -22,6 +21,7 @@ import {
   NotFoundError,
   ValidationError,
 } from '../utils/response.js';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
 import { assertCreatorAccountActive } from './creator-account.service.js';
 import { CreatorActivityService } from './creator-activity.service.js';
 import {
@@ -415,10 +415,7 @@ export class SubmissionService {
       await NotificationService.notifySubmissionPendingReview(submission);
       return { submission, created: true };
     } catch (error) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
+      if (isDuplicateKeyError(error)) {
         const raced = await SubmissionRepository.findByObjectKey(input.objectKey);
         if (raced && !raced.deletedAt && raced.creatorId === actor.id) {
           return { submission: raced, created: false };

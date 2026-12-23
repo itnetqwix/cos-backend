@@ -7,7 +7,7 @@ import { buildApp } from '../../src/app.js';
 const APP_TS = readFileSync(new URL('../../src/app.ts', import.meta.url), 'utf8');
 
 describe('Unit Tests: Plugin registration (M01-P01-T03)', () => {
-  it('registers cors, helmet, prisma, jwt, swagger, then routes in that source order', () => {
+  it('registers cors, helmet, mongo, jwt, swagger, then routes in that source order', () => {
     const registers = [...APP_TS.matchAll(/await app\.register\((\w+)/g)].map(
       (match) => match[1],
     );
@@ -15,7 +15,6 @@ describe('Unit Tests: Plugin registration (M01-P01-T03)', () => {
     assert.deepEqual(registers, [
       'corsPlugin',
       'helmetPlugin',
-      'prismaPlugin',
       'mongodbPlugin',
       'jwtPlugin',
       'swaggerPlugin',
@@ -45,8 +44,8 @@ describe('Runtime: Plugin presence after buildApp (M01-P01-T03)', () => {
     await app.close();
   });
 
-  it('decorates prisma and authenticate from prisma and jwt plugins', () => {
-    assert.equal(typeof app.prisma, 'object');
+  it('decorates mongo and authenticate from mongo and jwt plugins', () => {
+    assert.equal(typeof app.mongo, 'object');
     assert.equal(typeof app.authenticate, 'function');
     assert.equal(typeof app.jwt, 'object');
   });

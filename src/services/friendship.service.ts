@@ -1,4 +1,3 @@
-import { Prisma } from '@prisma/client';
 import {
   CreatorSearchHit,
   FriendshipRecord,
@@ -16,6 +15,7 @@ import {
   resolveThumbnailUrl,
   signedAvatarUrl,
 } from './storage.service.js';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
 
 /**
  * Creator friends.
@@ -59,7 +59,7 @@ export function canonicalPair(
 }
 
 function isUniqueViolation(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+  return isDuplicateKeyError(error);
 }
 
 function involves(row: FriendshipRecord, userId: string): boolean {

@@ -63,7 +63,7 @@ describe('M03-P01-T01 authenticate + authorizeRoles + JWT payload typing', () =>
   });
 
   it('GET /auth/me still uses fastify.authenticate without a role guard', () => {
-    const src = readSrc('routes/index.ts');
+    const src = readSrc('routes/index.ts').replace(/\r\n/g, '\n');
     const start = src.indexOf("fastify.get(\n    '/auth/me'");
     const getBlock = src.slice(start, src.indexOf('AuthController.getMe', start));
     assert.match(getBlock, /onRequest:\s*\[fastify\.authenticate\]/);

@@ -513,6 +513,6 @@ describe('creator submission soft delete', { concurrency: false }, () => {
     assert.match(body('softDeleteOwned'), /updateMany/);
     assert.doesNotMatch(body('softDeleteOwned'), /submission\.delete/);
     assert.match(body('deleteById'), /deleteOne/);
-    assert.match(rating, /s\."deletedAt" IS NULL/);
+    assert.match(rating, /deletedAt: null/);
   });
 });

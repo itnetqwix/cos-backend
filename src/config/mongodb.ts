@@ -13,7 +13,7 @@ function createClient(): MongoClient {
   });
 }
 
-export const mongoClient = globalForMongo.mongoClient ?? createClient();
+export let mongoClient = globalForMongo.mongoClient ?? createClient();
 
 if (env.NODE_ENV !== 'production') {
   globalForMongo.mongoClient = mongoClient;
@@ -36,7 +36,14 @@ export async function getMongoDb(): Promise<Db> {
 
 export async function closeMongo(): Promise<void> {
   connectPromise = null;
-  await mongoClient.close();
+  try {
+    await mongoClient.close();
+  } finally {
+    mongoClient = createClient();
+    if (env.NODE_ENV !== 'production') {
+      globalForMongo.mongoClient = mongoClient;
+    }
+  }
 }
 
 export const CASE_INSENSITIVE_COLLATION = { locale: 'en', strength: 2 } as const;

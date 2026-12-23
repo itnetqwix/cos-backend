@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
 import { isValidPhoneNumber, parsePhoneNumberFromString } from 'libphonenumber-js';
 import { DatingOnboardingRepository } from '../repositories/dating-onboarding.repository.js';
 import { DatingProfileRepository } from '../repositories/dating-profile.repository.js';
@@ -99,10 +99,7 @@ export class DatingPhoneService {
       const profile = await DatingProfileRepository.findByUserId(userId);
       return presentOnboarding(updated, profile);
     } catch (error) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
+      if (isDuplicateKeyError(error)) {
         throw new ConflictError(PHONE_TAKEN);
       }
       throw error;

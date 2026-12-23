@@ -1,5 +1,6 @@
-import { DatingProfileStatus, Prisma } from '@prisma/client';
+import { DatingProfileStatus } from '@prisma/client';
 import { DatingProfileRepository } from '../repositories/dating-profile.repository.js';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
 import { ConflictError, ForbiddenError, NotFoundError } from '../utils/response.js';
 
 /** Exactly one owner. Both set, or neither, is inconsistent. */
@@ -35,13 +36,6 @@ export async function requireDatingProfile(
 }
 
 export function rethrowDatingWrite(error: unknown, conflictMessage: string): never {
-  if (error instanceof Prisma.PrismaClientKnownRequestError) {
-    if (error.code === 'P2002') throw new ConflictError(conflictMessage);
-    if (error.code === 'P2003') {
-      throw new ConflictError(
-        'This dating profile cannot be deleted while abuse reports reference it. Pause the profile instead.',
-      );
-    }
-  }
+  if (isDuplicateKeyError(error)) throw new ConflictError(conflictMessage);
   throw error;
 }

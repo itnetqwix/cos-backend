@@ -1,4 +1,4 @@
-import { ContestStatus, Prisma, Role, SubmissionStatus } from '@prisma/client';
+import { ContestStatus, Role, SubmissionStatus } from '@prisma/client';
 import { isDuplicateKeyError } from '../utils/mongo-id.js';
 import { withMongoTransaction } from '../utils/mongo-tx.js';
 import { ContestRepository } from '../repositories/contest.repository.js';
@@ -156,7 +156,6 @@ export interface RateSubmissionResult extends CommunityScoreResult {
 function isUniqueConflict(error: unknown): boolean {
   return (
     isDuplicateKeyError(error) ||
-    (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') ||
     (error instanceof ConflictError && error.message === ALREADY_RATED_MESSAGE)
   );
 }

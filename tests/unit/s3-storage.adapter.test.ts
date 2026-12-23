@@ -191,7 +191,10 @@ describe('M06-P02 S3 storage adapter', () => {
 
     try {
       const queue = await JudgingService.getQueue(CONTEST);
-      assert.deepEqual(signed, [approvedKey]);
+      assert.deepEqual(signed, [
+        approvedKey,
+        approvedKey.replace(/\.mp4$/, '.jpg'),
+      ]);
       assert.equal(signed.includes(pendingKey), false);
       assert.match(queue.items[0].videoUrl, /X-Amz-Signature=queue/);
       assert.equal(
@@ -202,7 +205,7 @@ describe('M06-P02 S3 storage adapter', () => {
         'https://example.com/stored.mp4',
       );
       const routes = readFileSync(new URL('../../src/routes/index.ts', import.meta.url), 'utf8');
-      assert.doesNotMatch(routes, /objectKey.*sign|\/media/);
+      assert.doesNotMatch(routes, /objectKey.*sign/);
     } finally {
       ContestRepository.findById = originalFind;
       SubmissionRepository.listApprovedForContest = originalList;

@@ -1,9 +1,13 @@
-import { Prisma } from '@prisma/client';
 import { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
-import { AppError, errorResponse } from '../utils/response.js';
+import { AppError, ConflictError, errorResponse } from '../utils/response.js';
 import { HTTP_STATUS } from '../config/constants.js';
 import { env } from '../config/env.js';
+import {
+  isDuplicateKeyError,
+  isMissingMongoNamespace,
+  isMongoValidationError,
+} from '../utils/mongo-id.js';
 
 /**
  * Global Fastify error handler ensuring all error responses adhere to the standard ApiResponse envelope
@@ -51,16 +55,23 @@ export function globalErrorHandler(
       .send(errorResponse('Validation failed', validationErrors));
   }
 
-  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+  if (isDuplicateKeyError(error)) {
+    return reply
+      .status(HTTP_STATUS.CONFLICT)
+      .send(errorResponse(new ConflictError('Resource already exists').message, null));
+  }
+
+  if (isMongoValidationError(error)) {
+    return reply
+      .status(HTTP_STATUS.BAD_REQUEST)
+      .send(errorResponse('Validation error', null));
+  }
+
+  if (isMissingMongoNamespace(error)) {
     request.log.error(error);
-    console.error('💥 PRISMA ERROR:', error.code, error.message);
-    const message =
-      error.code === 'P2021' || error.code === 'P2022'
-        ? 'Studio data is missing a required update.'
-        : 'The request could not be completed.';
     return reply
       .status(HTTP_STATUS.INTERNAL_SERVER_ERROR)
-      .send(errorResponse(message, null));
+      .send(errorResponse('Studio data is missing a required update.', null));
   }
 
   // 4. Handle HTTP Status Determination

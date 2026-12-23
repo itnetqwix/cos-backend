@@ -233,11 +233,7 @@ describe('M08 judging APIs', { concurrency: false }, () => {
           row.guestVoterId === data.guestVoterId,
       );
       if (duplicate) {
-        const error = new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
-          code: 'P2002',
-          clientVersion: 'test',
-        });
-        throw error;
+        throw Object.assign(new Error('Unique constraint failed'), { code: 11000 });
       }
       const id = `rating-${memory.seq++}`;
       memory.ratings.push({

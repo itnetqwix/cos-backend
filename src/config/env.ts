@@ -19,8 +19,7 @@
  *
  * None of `DATABASE_URL`, `JWT_SECRET`, or `PORT` are required
  * at parse time (empty / missing values do not fail this schema).
- * `DATABASE_URL` is still consumed later by Prisma (`schema.prisma` `env("DATABASE_URL")`
- * and `src/config/database.ts` `datasourceUrl`).
+ * `DATABASE_URL` is unused at runtime. MongoDB uses `MONGODB_URI` and `MONGODB_DB_NAME`.
  *
  * JWT expiry is `SYSTEM_CONSTANTS.JWT_EXPIRES_IN` (`7d`), not an env var.
  * Secret rotation / minimum entropy: NOT SPECIFIED (see later M12 JWT review).

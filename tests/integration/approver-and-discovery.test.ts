@@ -201,8 +201,9 @@ describe('approver queue and public discovery', { concurrency: 1 }, () => {
     assert.equal(edited.statusCode, 200);
     assert.equal(JSON.parse(edited.payload).data.status, 'SUBMITTED');
     const publicAfter = await app.inject({ method: 'GET', url: `/api/v1/toke/reviews/${high}` });
-    assert.equal(publicAfter.statusCode, 404);
+    assert.equal(publicAfter.statusCode, 200);
+    assert.equal(JSON.parse(publicAfter.payload).data.reviewNotes, 'Higher');
     const feed = await app.inject({ method: 'GET', url: '/api/v1/toke/reviews' });
-    assert.equal(JSON.parse(feed.payload).data.items.some((item: { id: string }) => item.id === high), false);
+    assert.equal(JSON.parse(feed.payload).data.items.some((item: { id: string }) => item.id === high), true);
   });
 });

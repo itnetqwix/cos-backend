@@ -16,6 +16,7 @@ import {
   DatingProfileRepository,
 } from '../repositories/dating-profile.repository.js';
 import { ForbiddenError, NotFoundError, ValidationError } from '../utils/response.js';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
 import {
   DATING_VISIBILITY_DEFAULTS,
   DATING_VISIBILITY_KEYS,
@@ -243,10 +244,7 @@ async function syncProfile(
         details: profileDetails(answers),
       });
     } catch (error) {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === 'P2002'
-      ) {
+      if (isDuplicateKeyError(error)) {
         return DatingProfileRepository.findByUserId(userId);
       }
       throw error;

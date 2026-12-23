@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { isMissingMongoNamespace } from '../utils/mongo-id.js';
 import { EmailService } from './email/email.service.js';
 import { PotcastsInvitationRepository } from '../repositories/potcasts-invitation.repository.js';
 import { PotcastsJoinWindowRepository } from '../repositories/potcasts-join-window.repository.js';
@@ -90,10 +90,7 @@ function dashboardUrl(seat: Seat, episodeId: string): string {
 }
 
 function missingStorage(error: unknown): boolean {
-  return (
-    error instanceof Prisma.PrismaClientKnownRequestError &&
-    (error.code === 'P2021' || error.code === 'P2022')
-  );
+  return isMissingMongoNamespace(error);
 }
 
 export class PotcastsJoinWindowService {

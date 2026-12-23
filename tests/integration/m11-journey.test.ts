@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { FastifyInstance } from 'fastify';
 import { Role } from '@prisma/client';
 import { buildApp } from '../../src/app.js';
-import { prisma } from '../../src/config/database.js';
+import { randomUUID } from 'node:crypto';
+import { connectMongo, getMongoDb, closeMongo } from '../../src/config/mongodb.js';
+import type { MongoDoc } from '../../src/utils/mongo-doc.js';
 import { hashPassword } from '../../src/utils/crypto.js';
 import {
   getStorageService,
@@ -31,7 +33,6 @@ function assertEnvelope(body: Record<string, unknown>, success: boolean): void {
 describe('M11 cross-module journey', { concurrency: false }, () => {
   let app: FastifyInstance;
   let previousStorage: StorageService | null = null;
-  let databaseMatchesProductSchema = false;
   const userIds: string[] = [];
   const contestIds: string[] = [];
   const categoryIds: string[] = [];
@@ -41,16 +42,7 @@ describe('M11 cross-module journey', { concurrency: false }, () => {
     process.env.JWT_SECRET = 'test-secret-key-1234567890-cos-auth';
     app = await buildApp();
     await app.ready();
-    await prisma.$queryRawUnsafe('SELECT 1');
-    const legacyOrgColumn = await prisma.$queryRawUnsafe<Array<{ exists: boolean }>>(
-      `SELECT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_schema = 'public'
-          AND table_name = 'contests'
-          AND column_name = 'organizationId'
-      ) AS "exists"`,
-    );
-    databaseMatchesProductSchema = legacyOrgColumn[0]?.exists !== true;
+    await connectMongo();
     try {
       previousStorage = getStorageService();
     } catch {
@@ -71,45 +63,50 @@ describe('M11 cross-module journey', { concurrency: false }, () => {
 
   after(async () => {
     setStorageService(previousStorage);
+    const db = await getMongoDb();
     if (contestIds.length > 0) {
-      await prisma.rating.deleteMany({
-        where: { submission: { contestId: { in: contestIds } } },
-      });
-      await prisma.auditLog.deleteMany({
-        where: { submission: { contestId: { in: contestIds } } },
-      });
-      await prisma.submission.deleteMany({ where: { contestId: { in: contestIds } } });
-      await prisma.contest.deleteMany({ where: { id: { in: contestIds } } });
+      const submissions = await db
+        .collection<MongoDoc>('submissions')
+        .find({ contestId: { $in: contestIds } })
+        .toArray();
+      const submissionIds = submissions.map((row) => String(row._id));
+      if (submissionIds.length > 0) {
+        await db.collection('ratings').deleteMany({ submissionId: { $in: submissionIds } });
+        await db.collection('audit_logs').deleteMany({ submissionId: { $in: submissionIds } });
+      }
+      await db.collection('submissions').deleteMany({ contestId: { $in: contestIds } });
+      await db.collection('contests').deleteMany({ _id: { $in: contestIds } });
     }
     if (categoryIds.length > 0) {
-      await prisma.category.deleteMany({ where: { id: { in: categoryIds } } });
+      await db.collection('categories').deleteMany({ _id: { $in: categoryIds } });
     }
     if (userIds.length > 0) {
-      await prisma.auditLog.deleteMany({ where: { actorId: { in: userIds } } });
-      await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+      await db.collection('audit_logs').deleteMany({ actorId: { $in: userIds } });
+      await db.collection('users').deleteMany({ _id: { $in: userIds } });
     }
     if (app) await app.close();
+    await closeMongo();
   });
 
   it(
     'M11-P02 admin contest, creator upload, approve, rate, leaderboard',
     { timeout: 120_000 },
     async (t) => {
-      if (!databaseMatchesProductSchema) {
-        t.skip(
-          'Database still has organization-scoped contests; apply Prisma migrations to run this journey',
-        );
-      }
       const suffix = uniqueSuffix();
       const password = 'password123';
-
-      const adminUser = await prisma.user.create({
-        data: {
-          email: `m11-admin-${suffix}@contestos.test`,
-          passwordHash: await hashPassword(password),
-          name: 'M11 Admin',
-          role: Role.ADMIN,
-        },
+      const adminUser = {
+        id: randomUUID(),
+        email: `m11-admin-${suffix}@contestos.test`,
+      };
+      await (await getMongoDb()).collection<MongoDoc>('users').insertOne({
+        _id: adminUser.id,
+        email: adminUser.email,
+        passwordHash: await hashPassword(password),
+        name: 'M11 Admin',
+        role: Role.ADMIN,
+        accountStatus: 'ACTIVE',
+        createdAt: new Date(),
+        updatedAt: new Date(),
       });
       userIds.push(adminUser.id);
       const adminAuth = {
@@ -157,13 +154,20 @@ describe('M11 cross-module journey', { concurrency: false }, () => {
         assert.equal(JSON.parse(step.payload).data.status, status);
       }
 
-      const creatorUser = await prisma.user.create({
-        data: {
-          email: `m11-creator-${suffix}@contestos.test`,
-          passwordHash: await hashPassword(password),
-          name: 'M11 Creator',
-          role: Role.CREATOR,
-        },
+      const creatorUser = {
+        id: randomUUID(),
+        email: `m11-creator-${suffix}@contestos.test`,
+      };
+      await (await getMongoDb()).collection<MongoDoc>('users').insertOne({
+        _id: creatorUser.id,
+        email: creatorUser.email,
+        passwordHash: await hashPassword(password),
+        name: 'M11 Creator',
+        role: Role.CREATOR,
+        accountStatus: 'ACTIVE',
+        emailVerifiedAt: new Date(),
+        createdAt: new Date(),
+        updatedAt: new Date(),
       });
       userIds.push(creatorUser.id);
       const creatorLogin = await app.inject({

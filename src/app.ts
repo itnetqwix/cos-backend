@@ -4,7 +4,6 @@ import { SYSTEM_CONSTANTS } from './config/constants.js';
 import { corsPlugin } from './plugins/cors.js';
 import { helmetPlugin } from './plugins/helmet.js';
 import { jwtPlugin } from './plugins/jwt.js';
-import { prismaPlugin } from './plugins/prisma.js';
 import { mongodbPlugin } from './plugins/mongodb.js';
 import { swaggerPlugin } from './plugins/swagger.js';
 import { globalErrorHandler } from './middleware/error.middleware.js';
@@ -20,15 +19,10 @@ import { getStorageService, setStorageService } from './services/storage.service
  * 1. `setErrorHandler(globalErrorHandler)` (not a plugin)
  * 2. `corsPlugin`
  * 3. `helmetPlugin`
- * 4. `prismaPlugin`
+ * 4. `mongodbPlugin`
  * 5. `jwtPlugin`
  * 6. `swaggerPlugin`
  * 7. `routes` at `SYSTEM_CONSTANTS.API_PREFIX` (`/api/v1`)
- *
- * A required order is NOT SPECIFIED in `/docs/source` or `/docs/knowledge`.
- * `prismaPlugin` and `jwtPlugin` do not depend on each other (no `fp()`
- * `dependencies`); relative order is NOT SPECIFIED and is frozen as currently
- * implemented (prisma then jwt), not swapped to match the task name list.
  *
  * Library constraint (not a business rule): swagger is registered before routes
  * so `@fastify/swagger` can collect route schemas. Swagger UI is `/docs`.
@@ -57,7 +51,6 @@ export async function buildApp(): Promise<FastifyInstance> {
   // 2. Register core infrastructure and security plugins (order frozen M01-P01-T03)
   await app.register(corsPlugin);
   await app.register(helmetPlugin);
-  await app.register(prismaPlugin);
   await app.register(mongodbPlugin);
   await app.register(jwtPlugin);
   await app.register(swaggerPlugin);

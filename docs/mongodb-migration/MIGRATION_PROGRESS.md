@@ -25,26 +25,28 @@ Single source of truth. Status values only:
 
 | Module | Status |
 |---|---|
-| MongoDB foundation (client, plugin, env names) | `Tested` |
-| Health | `Tested` |
-| Auth / Users / verify + reset tokens | `Tested` |
-| Admin / Creator management | `Tested` |
-| Contests / Categories / Recurring contests | `Tested` |
-| Submissions / S3 media metadata | `Tested` |
-| Moderation / Audit logs | `Tested` |
-| Judging / Ratings / Comments / Voters | `Tested` |
-| Leaderboards / Winners | `Tested` |
-| Pledge / pledge-month job | `Tested` |
-| Ripskis Counter singleton | `Tested` |
-| One Toke catalog / reviews / tester applications | `Tested` |
-| Friends / Chat | `Tested` |
-| Notifications | `Tested` |
-| Zooteer + LiveKit | `Tested` |
-| POTCasts + LiveKit | `Tested` |
-| Comedy Highlights | `Tested` |
-| Hippie Mates / Ripmates | `Tested` |
+| MongoDB foundation (client, plugin, env names) | `Verified` |
+| Health | `Verified` |
+| Auth / Users / verify + reset tokens | `Verified` |
+| Admin / Creator management | `Verified` |
+| Contests / Categories / Recurring contests | `Verified` |
+| Submissions / S3 media metadata | `Verified` |
+| Moderation / Audit logs | `Verified` |
+| Judging / Ratings / Comments / Voters | `Verified` |
+| Leaderboards / Winners | `Verified` |
+| Pledge / pledge-month job | `Verified` |
+| Ripskis Counter singleton | `Verified` |
+| One Toke catalog / reviews / tester applications | `Verified` |
+| Friends / Chat | `Verified` |
+| Notifications | `Verified` |
+| Zooteer + LiveKit | `Verified` |
+| POTCasts + LiveKit | `Verified` |
+| Comedy Highlights | `Verified` |
+| Hippie Mates / Ripmates | `Verified` |
+| Phase 7 Prisma runtime decoupling | `Verified` |
 
 Phase 6 Batch 1 tests: 33 passed against `ripskis_staging`.
 Phase 6 Batch 2 tests: 4 staging integration tests passed against `ripskis_staging`. Synthetic Batch 2 documents cleaned up (0 leftover).
 Phase 6 Batch 3 tests: 5 staging integration tests passed against `ripskis_staging`. Synthetic Batch 3 documents cleaned up (0 leftover).
-Phase 6 Batch 4 tests: 8 staging integration tests passed against `ripskis_staging`. Synthetic Batch 4 documents cleaned up (0 leftover). Runtime `prisma.` queries in `src/` are limited to the Prisma plugin disconnect hook. Prisma packages remain for shared enum/types.
+Phase 6 Batch 4 tests: 8 staging integration tests passed against `ripskis_staging`. Synthetic Batch 4 documents cleaned up (0 leftover).
+Phase 7: PrismaClient, prisma plugin, and Prisma error checks removed from runtime. Backend build passed. Backend tests: 738 passed, 0 failed; pledge isolated postgres suite skipped because the isolated database was not selected. `/api/v1/health` returned 200 with `database: up`. Frontend typecheck and production build passed. Frontend unit tests: 477 passed, 2 failed on pre-existing UI source audits unrelated to the API envelope. Synthetic Phase 7 documents cleaned up (0 leftover).

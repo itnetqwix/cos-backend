@@ -4,7 +4,6 @@ import { FastifyInstance } from 'fastify';
 import bcrypt from 'bcrypt';
 import { Role } from '@prisma/client';
 import { buildApp } from '../../src/app.js';
-import { prisma } from '../../src/config/database.js';
 import { UserRepository } from '../../src/repositories/user.repository.js';
 import { EmailVerificationService } from '../../src/services/email-verification.service.js';
 import { AuthService } from '../../src/services/auth.service.js';

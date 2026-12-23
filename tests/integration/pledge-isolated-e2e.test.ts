@@ -2,7 +2,6 @@ import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import { prisma } from '../../src/config/database.js';
 import { RecurringContestService } from '../../src/services/recurring-contest.service.js';
 import { PledgeRecurrenceService } from '../../src/services/pledge-recurrence.service.js';
 import { SubmissionService } from '../../src/services/submission.service.js';

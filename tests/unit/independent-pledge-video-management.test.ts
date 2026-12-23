@@ -1,4 +1,4 @@
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   AccountStatus,
@@ -36,9 +36,45 @@ import {
   NotFoundError,
   ForbiddenError,
 } from '../../src/utils/response.js';
-import { prisma } from '../../src/config/database.js';
+import { connectMongo, getMongoDb, closeMongo } from '../../src/config/mongodb.js';
+import type { MongoDoc } from '../../src/utils/mongo-doc.js';
+
+async function seedPublicPledgeRows(
+  rows: Array<SubmissionRecord & { domain: VideoDomain }>,
+): Promise<void> {
+  await connectMongo();
+  const db = await getMongoDb();
+  await db.collection<MongoDoc>('submissions').deleteMany({
+    _id: { $in: rows.map((row) => row.id) },
+  });
+  await db.collection<MongoDoc>('submissions').insertMany(
+    rows.map((row) => ({
+      _id: row.id,
+      domain: row.domain,
+      contestId: row.contestId,
+      creatorId: row.creatorId,
+      title: row.title,
+      description: row.description,
+      videoUrl: row.videoUrl,
+      objectKey: `${row.objectKey}/${row.id}`,
+      thumbnailUrl: row.thumbnailUrl,
+      durationSeconds: row.durationSeconds,
+      status: row.status,
+      tags: row.tags ?? [],
+      communityScore: row.communityScore ?? 0,
+      totalVotes: row.totalVotes ?? 0,
+      deletedAt: row.deletedAt ?? null,
+      createdAt: row.createdAt ?? new Date(),
+      updatedAt: row.updatedAt ?? new Date(),
+    })),
+  );
+}
 
 describe('Architectural Separation: Independent Pledge Video Management', () => {
+  after(async () => {
+    await closeMongo();
+  });
+
   const REGULAR_CONTEST_ID = '00000000-0000-4000-8000-000000000001';
   const PLEDGE_CONTEST_ID = 'e17c5d4c-aca7-4b4d-a9ef-1bc01fdda754';
   const CREATOR_ALICE = '11111111-1111-4111-8111-111111111111';
@@ -244,35 +280,6 @@ describe('Architectural Separation: Independent Pledge Video Management', () => 
           return false;
         return true;
       });
-    };
-
-    (prisma.submission as any).findMany = async (args: any) => {
-      return submissionsStore.filter((s) => {
-        if (args.where?.domain && s.domain !== args.where.domain) return false;
-        if (args.where?.status && s.status !== args.where.status) return false;
-        if (args.where?.deletedAt === null && s.deletedAt !== null) return false;
-        if (args.where?.contestId && s.contestId !== args.where.contestId) return false;
-        return true;
-      });
-    };
-    (prisma.submission as any).count = async (args: any) => {
-      return submissionsStore.filter((s) => {
-        if (args.where?.domain && s.domain !== args.where.domain) return false;
-        if (args.where?.status && s.status !== args.where.status) return false;
-        if (args.where?.deletedAt === null && s.deletedAt !== null) return false;
-        return true;
-      }).length;
-    };
-    (prisma.submission as any).findFirst = async (args: any) => {
-      return (
-        submissionsStore.find((s) => {
-          if (args.where?.id && s.id !== args.where.id) return false;
-          if (args.where?.domain && s.domain !== args.where.domain) return false;
-          if (args.where?.status && s.status !== args.where.status) return false;
-          if (args.where?.deletedAt === null && s.deletedAt !== null) return false;
-          return true;
-        }) ?? null
-      );
     };
 
     AuditLogRepository.create = async (data) => {
@@ -557,16 +564,19 @@ describe('Architectural Separation: Independent Pledge Video Management', () => 
     submissionsStore.push(
       makeSubmission({
         id: 'p-approved',
+        contestId: PLEDGE_CONTEST_ID,
         domain: VideoDomain.PLEDGE,
         status: SubmissionStatus.APPROVED,
       }),
       makeSubmission({
         id: 'p-pending',
+        contestId: PLEDGE_CONTEST_ID,
         domain: VideoDomain.PLEDGE,
         status: SubmissionStatus.PENDING_REVIEW,
       }),
       makeSubmission({
         id: 'p-rejected',
+        contestId: PLEDGE_CONTEST_ID,
         domain: VideoDomain.PLEDGE,
         status: SubmissionStatus.REJECTED,
       }),
@@ -577,12 +587,20 @@ describe('Architectural Separation: Independent Pledge Video Management', () => 
       }),
     );
 
-    const result = await PledgeVideoService.listPublicVideos({ page: 1, limit: 10 });
+    await seedPublicPledgeRows(submissionsStore);
+    const result = await PledgeVideoService.listPublicVideos({
+      page: 1,
+      limit: 10,
+      contestId: PLEDGE_CONTEST_ID,
+    });
     assert.equal(result.items.length, 1);
     assert.equal(result.items[0].id, 'p-approved');
     assert.equal(result.items[0].domain, VideoDomain.PLEDGE);
     assert.equal(result.items[0].status, SubmissionStatus.APPROVED);
     assert.equal(result.pagination.total, 1);
+    await (await getMongoDb()).collection('submissions').deleteMany({
+      _id: { $in: submissionsStore.map((row) => row.id) },
+    });
   });
 
   // 14. Public Pledge video detail returns playback only for approved Pledge videos
@@ -590,6 +608,7 @@ describe('Architectural Separation: Independent Pledge Video Management', () => 
     submissionsStore.push(
       makeSubmission({
         id: 'p-approved',
+        contestId: PLEDGE_CONTEST_ID,
         domain: VideoDomain.PLEDGE,
         status: SubmissionStatus.APPROVED,
       }),
@@ -605,6 +624,7 @@ describe('Architectural Separation: Independent Pledge Video Management', () => 
       }),
     );
 
+    await seedPublicPledgeRows(submissionsStore);
     const approvedVideo = await PledgeVideoService.getPublicVideoById('p-approved');
     assert.equal(approvedVideo.id, 'p-approved');
     assert.equal(approvedVideo.domain, VideoDomain.PLEDGE);
@@ -621,5 +641,8 @@ describe('Architectural Separation: Independent Pledge Video Management', () => 
       async () => await PledgeVideoService.getPublicVideoById('r-approved'),
       NotFoundError,
     );
+    await (await getMongoDb()).collection('submissions').deleteMany({
+      _id: { $in: submissionsStore.map((row) => row.id) },
+    });
   });
 });

@@ -1,4 +1,5 @@
-import { ContestStatus, Prisma, Role } from '@prisma/client';
+import { ContestStatus, Role } from '@prisma/client';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
 import { CategoryRepository } from '../repositories/category.repository.js';
 import {
   ContestRepository,
@@ -96,13 +97,7 @@ export function slugifyCategoryName(name: string): string {
 }
 
 function isUniqueConflict(error: unknown): boolean {
-  return (
-    (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') ||
-    (typeof error === 'object' &&
-      error !== null &&
-      'code' in error &&
-      (error as { code?: number }).code === 11000)
-  );
+  return isDuplicateKeyError(error);
 }
 
 async function resolveCategoryId(
