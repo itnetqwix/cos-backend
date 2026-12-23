@@ -3,6 +3,7 @@ import { AuditAction, Prisma, VideoDomain } from '@prisma/client';
 import { getMongoDb } from '../config/mongodb.js';
 import type { MongoDoc } from '../utils/mongo-doc.js';
 import { withApiId } from '../utils/mongo-id.js';
+import { asMongoSession } from '../utils/mongo-tx.js';
 
 export type AuditLogRecord = {
   id: string;
@@ -98,7 +99,11 @@ export class AuditLogRepository {
       metadata: (data.metadata as Prisma.JsonValue | null) ?? null,
       createdAt: new Date(),
     };
-    await (await getMongoDb()).collection<MongoDoc>('audit_logs').insertOne(doc);
+    await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('audit_logs')
+      .insertOne(doc, { session: asMongoSession(_tx) });
     return hydrate(doc);
   }
 

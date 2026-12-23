@@ -2,12 +2,11 @@ import {
   AuditAction,
   ContestStatus,
   CreatorActivityAction,
-  Prisma,
   Role,
   SubmissionStatus,
   VideoDomain,
 } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { withMongoTransaction } from '../utils/mongo-tx.js';
 import {
   AuditLogRecord,
   AuditLogRepository,
@@ -66,17 +65,15 @@ const CLOSED_CONTEST_STATUSES = new Set<ContestStatus>([
   ContestStatus.ARCHIVED,
 ]);
 
-type TransactionClient = Prisma.TransactionClient;
+type TransactionClient = unknown;
 
 type TransactionRunner = <T>(fn: (tx: TransactionClient) => Promise<T>) => Promise<T>;
 
-let runTransaction: TransactionRunner = (fn) =>
-  prisma.$transaction(fn, { maxWait: 10000, timeout: 30000 });
+let runTransaction: TransactionRunner = (fn) => withMongoTransaction(fn);
 
-/** Test seam. Pass null to restore prisma.$transaction. */
+/** Test seam. Pass null to restore the MongoDB transaction runner. */
 export function setModerationTransactionRunner(runner: TransactionRunner | null): void {
-  runTransaction =
-    runner ?? ((fn) => prisma.$transaction(fn, { maxWait: 10000, timeout: 30000 }));
+  runTransaction = runner ?? ((fn) => withMongoTransaction(fn));
 }
 
 function assertModerator(actor: ModerationActor): void {

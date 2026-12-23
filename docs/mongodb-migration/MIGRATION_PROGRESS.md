@@ -31,7 +31,13 @@ Single source of truth. Status values only:
 | Admin / Creator management | `Tested` |
 | Contests / Categories / Recurring contests | `Tested` |
 | Submissions / S3 media metadata | `Tested` |
-| Moderation, judging, ratings, leaderboards, pledge, Ripskis counter | `Audited` |
+| Moderation / Audit logs | `Tested` |
+| Judging / Ratings / Comments / Voters | `Tested` |
+| Leaderboards / Winners | `Tested` |
+| Pledge / pledge-month job | `Tested` |
+| Ripskis Counter singleton | `Tested` |
+| One Toke, Friends/Chat, Notifications, LiveKit, Comedy, Hippie Mates | `Audited` |
 
 Phase 6 Batch 1 tests: 33 passed against `ripskis_staging`.
-Phase 6 Batch 2 tests: 4 staging integration tests passed against `ripskis_staging`. Synthetic Batch 2 documents cleaned up (0 leftover). Batch 3 is not started.
+Phase 6 Batch 2 tests: 4 staging integration tests passed against `ripskis_staging`. Synthetic Batch 2 documents cleaned up (0 leftover).
+Phase 6 Batch 3 tests: 5 staging integration tests passed against `ripskis_staging`. Synthetic Batch 3 documents cleaned up (0 leftover). Batch 4 is not started.

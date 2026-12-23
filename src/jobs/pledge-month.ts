@@ -1,4 +1,5 @@
-import { prisma } from '../config/database.js';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
 import {
   PledgeRecurrenceService,
   type PledgeMonthRow,
@@ -36,10 +37,21 @@ async function listPledge(store?: PledgeRecurrenceStore): Promise<PledgeSnapshot
       isWinnersFinalized: row.isWinnersFinalized,
     }));
   }
-  return prisma.contest.findMany({
-    where: { seriesSlug: 'pledge' },
-    select: { id: true, status: true, cycleMonth: true, isWinnersFinalized: true },
-  });
+  const rows = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('contests')
+    .find(
+      { seriesSlug: 'pledge' },
+      { projection: { status: 1, cycleMonth: 1, isWinnersFinalized: 1 } },
+    )
+    .toArray();
+  return rows.map((row) => ({
+    id: String(row._id),
+    status: String(row.status),
+    cycleMonth: (row.cycleMonth as string | null) ?? null,
+    isWinnersFinalized: row.isWinnersFinalized === true,
+  }));
 }
 
 export async function runPledgeMonthJob(

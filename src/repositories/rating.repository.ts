@@ -1,14 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { ContestStatus, Prisma, SubmissionStatus } from '@prisma/client';
-import { prisma } from '../config/database.js';
-
-/**
- * Rating persistence (M08-P02-T01).
- *
- * applyRating locks the submission row, inserts one Rating, and writes
- * communityScore / totalVotes in the same transaction.
- * Guest votes are unique per submission and guestVoterId.
- * voterIpHash is stored as anti-abuse metadata and is not the lookup key.
- */
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
+import { asMongoSession } from '../utils/mongo-tx.js';
+import { ConflictError } from '../utils/response.js';
 
 export interface LockedSubmissionScore {
   id: string;
@@ -34,67 +30,49 @@ export interface InsertRatingData {
   categoryScores?: Prisma.InputJsonValue | null;
 }
 
-interface LockedRow {
-  id: string;
-  contestId: string;
-  status: SubmissionStatus;
-  communityScore: number;
-  totalVotes: number;
-  creatorId: string;
-  contestStatus: ContestStatus;
-  seriesSlug: string | null;
-  votingClosesAt: Date | null;
-  scoringCategories: Prisma.JsonValue | null;
-  combinedScoreEnabled: boolean;
+async function ratings() {
+  return (await getMongoDb()).collection<MongoDoc>('ratings');
 }
 
 export class RatingRepository {
   static async lockSubmission(
     contestId: string,
     submissionId: string,
-    tx: Prisma.TransactionClient = prisma,
+    tx?: unknown,
   ): Promise<LockedSubmissionScore | null> {
-    const rows = await tx.$queryRaw<LockedRow[]>`
-      SELECT
-        s.id,
-        s."contestId",
-        s.status,
-        s."communityScore",
-        s."totalVotes",
-        s."creatorId",
-        c.status AS "contestStatus",
-        c."seriesSlug",
-        c."votingClosesAt",
-        c."scoringCategories",
-        c."combinedScoreEnabled"
-      FROM "submissions" s
-      INNER JOIN "contests" c ON c.id = s."contestId"
-      WHERE s.id = ${submissionId}
-        AND s."contestId" = ${contestId}
-        AND s."deletedAt" IS NULL
-      FOR UPDATE OF s, c
-    `;
-    const row = rows[0];
-    if (!row) return null;
+    const session = asMongoSession(tx);
+    const db = await getMongoDb();
+    const submission = await db
+      .collection<MongoDoc>('submissions')
+      .findOneAndUpdate(
+        { _id: submissionId, contestId, deletedAt: null },
+        { $set: { updatedAt: new Date() } },
+        { returnDocument: 'after', session },
+      );
+    if (!submission) return null;
+    const contest = await db
+      .collection<MongoDoc>('contests')
+      .findOne({ _id: contestId }, { session });
+    if (!contest) return null;
     return {
-      id: row.id,
-      contestId: row.contestId,
-      status: row.status,
-      communityScore: Number(row.communityScore),
-      totalVotes: Number(row.totalVotes),
-      creatorId: row.creatorId,
-      contestStatus: row.contestStatus,
-      seriesSlug: row.seriesSlug,
-      votingClosesAt: row.votingClosesAt,
-      scoringCategories: row.scoringCategories,
-      combinedScoreEnabled: row.combinedScoreEnabled,
+      id: String(submission._id),
+      contestId: String(submission.contestId),
+      status: submission.status as SubmissionStatus,
+      communityScore: Number(submission.communityScore),
+      totalVotes: Number(submission.totalVotes),
+      creatorId: String(submission.creatorId),
+      contestStatus: contest.status as ContestStatus,
+      seriesSlug: (contest.seriesSlug as string | null) ?? null,
+      votingClosesAt: (contest.votingClosesAt as Date | null) ?? null,
+      scoringCategories: (contest.scoringCategories as Prisma.JsonValue | null) ?? null,
+      combinedScoreEnabled: contest.combinedScoreEnabled === true,
     };
   }
 
   static async findGuestVote(
     submissionId: string,
     guestVoterId: string,
-    tx: Prisma.TransactionClient = prisma,
+    tx?: unknown,
   ): Promise<{
     id: string;
     rating: number;
@@ -102,89 +80,115 @@ export class RatingRepository {
     categoryScores?: Prisma.JsonValue | null;
   } | null> {
     if (!guestVoterId) return null;
-    return tx.rating.findFirst({
-      where: { submissionId, guestVoterId },
-      select: { id: true, rating: true, guestVoterId: true, categoryScores: true },
-    });
+    const doc = await (
+      await ratings()
+    ).findOne({ submissionId, guestVoterId }, { session: asMongoSession(tx) });
+    if (!doc) return null;
+    return {
+      id: String(doc._id),
+      rating: Number(doc.rating),
+      guestVoterId: (doc.guestVoterId as string | null) ?? null,
+      categoryScores: (doc.categoryScores as Prisma.JsonValue | null) ?? null,
+    };
   }
 
   static async findUserVote(
     submissionId: string,
     userId: string,
-    tx: Prisma.TransactionClient = prisma,
+    tx?: unknown,
   ): Promise<{ id: string; rating: number; userId: string | null } | null> {
     if (!userId) return null;
-    return tx.rating.findFirst({
-      where: { submissionId, userId },
-      select: { id: true, rating: true, userId: true },
-    });
+    const doc = await (
+      await ratings()
+    ).findOne({ submissionId, userId }, { session: asMongoSession(tx) });
+    if (!doc) return null;
+    return {
+      id: String(doc._id),
+      rating: Number(doc.rating),
+      userId: (doc.userId as string | null) ?? null,
+    };
   }
 
   static async listGuestRatings(
     submissionIds: string[],
     guestVoterId: string,
-    tx: Prisma.TransactionClient = prisma,
+    tx?: unknown,
   ): Promise<Array<{ submissionId: string; rating: number }>> {
     if (submissionIds.length === 0 || !guestVoterId) return [];
-    return tx.rating.findMany({
-      where: { guestVoterId, submissionId: { in: submissionIds } },
-      select: { submissionId: true, rating: true },
-    });
+    const docs = await (
+      await ratings()
+    )
+      .find(
+        { guestVoterId, submissionId: { $in: submissionIds } },
+        { session: asMongoSession(tx) },
+      )
+      .toArray();
+    return docs.map((doc) => ({
+      submissionId: String(doc.submissionId),
+      rating: Number(doc.rating),
+    }));
   }
 
   static async updateGuestRating(
     id: string,
     rating: number,
-    tx: Prisma.TransactionClient = prisma,
+    tx?: unknown,
     categoryScores?: Prisma.InputJsonValue | null,
   ): Promise<{ id: string; rating: number }> {
-    return tx.rating.update({
-      where: { id },
-      data: {
-        rating,
-        ...(categoryScores === undefined
-          ? {}
-          : {
-              categoryScores: categoryScores === null ? Prisma.JsonNull : categoryScores,
-            }),
-      },
-      select: { id: true, rating: true },
-    });
+    const patch: Record<string, unknown> = { rating };
+    if (categoryScores !== undefined) patch.categoryScores = categoryScores;
+    const doc = await (
+      await ratings()
+    ).findOneAndUpdate(
+      { _id: id },
+      { $set: patch },
+      { returnDocument: 'after', session: asMongoSession(tx) },
+    );
+    if (!doc) throw new Error('Rating not found');
+    return { id: String(doc._id), rating: Number(doc.rating) };
   }
 
   static async insert(
     data: InsertRatingData,
-    tx: Prisma.TransactionClient = prisma,
+    tx?: unknown,
   ): Promise<{
     id: string;
     rating: number;
     userId: string | null;
     voterFingerprint: string | null;
   }> {
-    return tx.rating.create({
-      data: {
-        submissionId: data.submissionId,
-        userId: data.userId,
-        guestVoterId: data.guestVoterId,
-        voterFingerprint: data.voterFingerprint,
-        voterIpHash: data.voterIpHash,
-        rating: data.rating,
-        categoryScores: data.categoryScores ?? undefined,
-      },
-      select: {
-        id: true,
-        rating: true,
-        userId: true,
-        voterFingerprint: true,
-      },
-    });
+    const doc = {
+      _id: randomUUID(),
+      submissionId: data.submissionId,
+      userId: data.userId,
+      guestVoterId: data.guestVoterId,
+      voterFingerprint: data.voterFingerprint,
+      voterIpHash: data.voterIpHash,
+      rating: data.rating,
+      categoryScores: data.categoryScores ?? null,
+      createdAt: new Date(),
+    };
+    try {
+      await (await ratings()).insertOne(doc, { session: asMongoSession(tx) });
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        throw new ConflictError('You have already rated this video.');
+      }
+      throw error;
+    }
+    return {
+      id: doc._id,
+      rating: doc.rating,
+      userId: doc.userId,
+      voterFingerprint: doc.voterFingerprint,
+    };
   }
 
   static async listForSubmission(
     submissionId: string,
     skip: number,
     take: number,
-    tx: Prisma.TransactionClient = prisma,
+    tx?: unknown,
   ): Promise<{
     total: number;
     rows: Array<{
@@ -194,24 +198,43 @@ export class RatingRepository {
       user: { id: string; name: string; avatarObjectKey: string | null } | null;
     }>;
   }> {
+    const session = asMongoSession(tx);
+    const collection = await ratings();
     const where = { submissionId };
-    const [total, rows] = await Promise.all([
-      tx.rating.count({ where }),
-      tx.rating.findMany({
-        where,
-        skip,
-        take,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        select: {
-          id: true,
-          rating: true,
-          createdAt: true,
-          user: {
-            select: { id: true, name: true, avatarObjectKey: true },
-          },
-        },
-      }),
+    const [total, docs] = await Promise.all([
+      collection.countDocuments(where, { session }),
+      collection
+        .find(where, { session })
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(take)
+        .toArray(),
     ]);
+    const db = await getMongoDb();
+    const rows = await Promise.all(
+      docs.map(async (doc) => {
+        const user = doc.userId
+          ? await db
+              .collection<MongoDoc>('users')
+              .findOne(
+                { _id: doc.userId },
+                { projection: { name: 1, avatarObjectKey: 1 }, session },
+              )
+          : null;
+        return {
+          id: String(doc._id),
+          rating: Number(doc.rating),
+          createdAt: doc.createdAt as Date,
+          user: user
+            ? {
+                id: String(user._id),
+                name: String(user.name),
+                avatarObjectKey: (user.avatarObjectKey as string | null) ?? null,
+              }
+            : null,
+        };
+      }),
+    );
     return { total, rows };
   }
 
@@ -219,41 +242,46 @@ export class RatingRepository {
     submissionId: string,
     communityScore: number,
     totalVotes: number,
-    tx: Prisma.TransactionClient = prisma,
+    tx?: unknown,
   ): Promise<void> {
-    await tx.submission.update({
-      where: { id: submissionId },
-      data: {
-        communityScore,
-        totalVotes,
-      },
-    });
+    await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('submissions')
+      .updateOne(
+        { _id: submissionId },
+        { $set: { communityScore, totalVotes, updatedAt: new Date() } },
+        { session: asMongoSession(tx) },
+      );
   }
 
-  /** Identity rows for Pledge quorum. IP hash is returned and not used as identity. */
   static async listVoterRows(contestId: string) {
-    const rows = await prisma.rating.findMany({
-      where: { submission: { contestId, deletedAt: null } },
-      select: {
-        submissionId: true,
-        userId: true,
-        guestVoterId: true,
-        voterIpHash: true,
-        rating: true,
-        categoryScores: true,
-        submission: { select: { creatorId: true, status: true, deletedAt: true } },
-      },
+    const db = await getMongoDb();
+    const submissions = await db
+      .collection<MongoDoc>('submissions')
+      .find({ contestId, deletedAt: null })
+      .toArray();
+    const byId = new Map(submissions.map((row) => [String(row._id), row]));
+    const ids = [...byId.keys()];
+    if (ids.length === 0) return [];
+    const rows = await db
+      .collection<MongoDoc>('ratings')
+      .find({ submissionId: { $in: ids } })
+      .toArray();
+    return rows.map((row) => {
+      const submission = byId.get(String(row.submissionId));
+      return {
+        submissionId: String(row.submissionId),
+        userId: (row.userId as string | null) ?? null,
+        guestVoterId: (row.guestVoterId as string | null) ?? null,
+        voterIpHash: (row.voterIpHash as string | null) ?? null,
+        rating: Number(row.rating),
+        categoryScores: (row.categoryScores as Prisma.JsonValue | null) ?? null,
+        creatorId: String(submission?.creatorId ?? ''),
+        submissionStatus:
+          (submission?.status as SubmissionStatus) ?? SubmissionStatus.APPROVED,
+        deleted: submission?.deletedAt != null,
+      };
     });
-    return rows.map((row) => ({
-      submissionId: row.submissionId,
-      userId: row.userId,
-      guestVoterId: row.guestVoterId,
-      voterIpHash: row.voterIpHash,
-      rating: row.rating,
-      categoryScores: row.categoryScores,
-      creatorId: row.submission.creatorId,
-      submissionStatus: row.submission.status,
-      deleted: row.submission.deletedAt !== null,
-    }));
   }
 }

@@ -1,5 +1,8 @@
-import { Prisma, Role, SubmissionStatus, VideoDomain } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { Role, SubmissionStatus, VideoDomain } from '@prisma/client';
+import type { Filter } from 'mongodb';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
+import { escapeRegex } from '../utils/mongo-doc.js';
 import { ForbiddenError, NotFoundError } from '../utils/response.js';
 import { resolveSubmissionMedia } from './storage.service.js';
 import { ModerationActor, ModerationService } from './moderation.service.js';
@@ -8,46 +11,120 @@ import {
   ListPublicPledgeVideosQuery,
 } from '../schemas/pledge-video.schema.js';
 
-const submissionInclude = {
-  contest: {
-    select: {
-      id: true,
-      title: true,
-      status: true,
-      seriesSlug: true,
-      cycleMonth: true,
-      category: {
-        select: {
-          id: true,
-          name: true,
-          slug: true,
-        },
-      },
-    },
-  },
-  creator: {
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      avatarObjectKey: true,
-    },
-  },
-  deletedBy: {
-    select: {
-      id: true,
-      name: true,
-    },
-  },
-  videoCategory: {
-    select: {
-      id: true,
-      name: true,
-      slug: true,
-      isActive: true,
-    },
-  },
-} satisfies Prisma.SubmissionInclude;
+async function contestIdsForMonth(cycleMonth?: string): Promise<string[] | undefined> {
+  if (!cycleMonth) return undefined;
+  const rows = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('contests')
+    .find({ cycleMonth }, { projection: { _id: 1 } })
+    .toArray();
+  return rows.map((row) => String(row._id));
+}
+
+async function hydratePledge(doc: MongoDoc): Promise<PledgeSubmissionViewInput> {
+  const db = await getMongoDb();
+  const [contest, creator, videoCategory] = await Promise.all([
+    db.collection<MongoDoc>('contests').findOne({ _id: doc.contestId }),
+    db
+      .collection<MongoDoc>('users')
+      .findOne({ _id: doc.creatorId }, { projection: { name: 1, email: 1 } }),
+    doc.categoryId
+      ? db.collection<MongoDoc>('categories').findOne({ _id: doc.categoryId })
+      : Promise.resolve(null),
+  ]);
+  const category = contest?.categoryId
+    ? await db.collection<MongoDoc>('categories').findOne({ _id: contest.categoryId })
+    : null;
+  return {
+    id: String(doc._id),
+    domain: doc.domain as VideoDomain,
+    contestId: String(doc.contestId),
+    creatorId: String(doc.creatorId),
+    title: String(doc.title),
+    description: (doc.description as string | null) ?? null,
+    videoUrl: String(doc.videoUrl),
+    objectKey: String(doc.objectKey),
+    thumbnailUrl: (doc.thumbnailUrl as string | null) ?? null,
+    durationSeconds: Number(doc.durationSeconds),
+    status: doc.status as SubmissionStatus,
+    rejectionReason: (doc.rejectionReason as string | null) ?? null,
+    moderatedById: (doc.moderatedById as string | null) ?? null,
+    moderatedAt: (doc.moderatedAt as Date | null) ?? null,
+    tags: Array.isArray(doc.tags) ? (doc.tags as string[]) : [],
+    communityScore: Number(doc.communityScore),
+    totalVotes: Number(doc.totalVotes),
+    createdAt: doc.createdAt as Date,
+    updatedAt: doc.updatedAt as Date,
+    deletedAt: (doc.deletedAt as Date | null) ?? null,
+    otherCategoryLabel: (doc.otherCategoryLabel as string | null) ?? null,
+    contest: contest
+      ? {
+          id: String(contest._id),
+          title: String(contest.title),
+          status: String(contest.status),
+          seriesSlug: (contest.seriesSlug as string | null) ?? null,
+          cycleMonth: (contest.cycleMonth as string | null) ?? null,
+          category: category
+            ? {
+                id: String(category._id),
+                name: String(category.name),
+                slug: String(category.slug),
+              }
+            : null,
+        }
+      : null,
+    creator: creator
+      ? {
+          id: String(creator._id),
+          name: String(creator.name),
+          email: String(creator.email),
+        }
+      : null,
+    videoCategory: videoCategory
+      ? {
+          id: String(videoCategory._id),
+          name: String(videoCategory.name),
+          slug: String(videoCategory.slug),
+          isActive: Boolean(videoCategory.isActive),
+        }
+      : null,
+  };
+}
+
+async function pledgeFilter(input: {
+  status?: string;
+  contestId?: string;
+  cycleMonth?: string;
+  categoryId?: string;
+  search?: string;
+  approvedOnly?: boolean;
+}): Promise<Filter<MongoDoc>> {
+  const where: Filter<MongoDoc> = {
+    domain: VideoDomain.PLEDGE,
+    deletedAt: null,
+  };
+  if (input.approvedOnly) where.status = SubmissionStatus.APPROVED;
+  else if (input.status && input.status !== 'ALL') where.status = input.status;
+  if (input.contestId) where.contestId = input.contestId;
+  if (input.categoryId && input.categoryId !== 'ALL') where.categoryId = input.categoryId;
+  const monthIds = await contestIdsForMonth(input.cycleMonth);
+  if (monthIds) where.contestId = input.contestId ?? { $in: monthIds };
+  if (input.search?.trim()) {
+    const regex = { $regex: escapeRegex(input.search.trim()), $options: 'i' };
+    const creators = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('users')
+      .find({ $or: [{ name: regex }, { email: regex }] }, { projection: { _id: 1 } })
+      .toArray();
+    where.$or = [
+      { title: regex },
+      { creatorId: { $in: creators.map((row) => String(row._id)) } },
+    ];
+  }
+  return where;
+}
 
 function iso(value: Date | string | null | undefined): string | null {
   if (!value) return null;
@@ -151,78 +228,44 @@ export class PledgeVideoService {
   static async listVideos(actor: ModerationActor, query: ListPledgeVideosQuery) {
     this.assertAdmin(actor);
 
-    const where: Prisma.SubmissionWhereInput = {
-      domain: VideoDomain.PLEDGE,
-      deletedAt: null,
-    };
-
-    if (query.status && query.status !== 'ALL') {
-      where.status = query.status as SubmissionStatus;
-    }
-
-    if (query.contestId) {
-      where.contestId = query.contestId;
-    }
-
-    if (query.cycleMonth) {
-      where.contest = { cycleMonth: query.cycleMonth };
-    }
-
-    if (query.categoryId && query.categoryId !== 'ALL') {
-      where.categoryId = query.categoryId;
-    }
-
-    if (query.search && query.search.trim()) {
-      const term = query.search.trim();
-      where.OR = [
-        { title: { contains: term, mode: 'insensitive' } },
-        { creator: { name: { contains: term, mode: 'insensitive' } } },
-        { creator: { email: { contains: term, mode: 'insensitive' } } },
-      ];
-    }
-
-    // Determine sort
-    let orderBy: Prisma.SubmissionOrderByWithRelationInput = { createdAt: 'desc' };
-    if (query.sortBy === 'urgency' || query.sortBy === 'oldest') {
-      orderBy = { createdAt: 'asc' };
-    } else if (query.sortBy === 'score') {
-      orderBy = { communityScore: 'desc' };
-    }
+    const where = await pledgeFilter(query);
+    const sort: Record<string, 1 | -1> =
+      query.sortBy === 'urgency' || query.sortBy === 'oldest'
+        ? { createdAt: 1 }
+        : query.sortBy === 'score'
+          ? { communityScore: -1 }
+          : { createdAt: -1 };
 
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
     const skip = (page - 1) * limit;
+    const db = await getMongoDb();
+    const countWhere = await pledgeFilter({
+      contestId: query.contestId,
+      cycleMonth: query.cycleMonth,
+    });
 
-    const [rows, totalFiltered, countsByStatus, totalPledge] = await Promise.all([
-      prisma.submission.findMany({
-        where,
-        include: submissionInclude,
-        orderBy,
-        skip,
-        take: limit,
-      }),
-      prisma.submission.count({ where }),
-      prisma.submission.groupBy({
-        by: ['status'],
-        where: {
-          domain: VideoDomain.PLEDGE,
-          deletedAt: null,
-          ...(query.contestId ? { contestId: query.contestId } : {}),
-          ...(query.cycleMonth ? { contest: { cycleMonth: query.cycleMonth } } : {}),
-        },
-        _count: { _all: true },
-      }),
-      prisma.submission.count({
-        where: {
-          domain: VideoDomain.PLEDGE,
-          deletedAt: null,
-          ...(query.contestId ? { contestId: query.contestId } : {}),
-          ...(query.cycleMonth ? { contest: { cycleMonth: query.cycleMonth } } : {}),
-        },
-      }),
+    const [docs, totalFiltered, countsByStatus, totalPledge] = await Promise.all([
+      db
+        .collection<MongoDoc>('submissions')
+        .find(where)
+        .sort(sort)
+        .skip(skip)
+        .limit(limit)
+        .toArray(),
+      db.collection<MongoDoc>('submissions').countDocuments(where),
+      db
+        .collection<MongoDoc>('submissions')
+        .aggregate<{ _id: SubmissionStatus; count: number }>([
+          { $match: countWhere },
+          { $group: { _id: '$status', count: { $sum: 1 } } },
+        ])
+        .toArray(),
+      db.collection<MongoDoc>('submissions').countDocuments(countWhere),
     ]);
+    const rows = await Promise.all(docs.map(hydratePledge));
 
-    const countsMap = new Map(countsByStatus.map((c) => [c.status, c._count._all]));
+    const countsMap = new Map(countsByStatus.map((c) => [c._id, c.count]));
     const pendingCount = countsMap.get(SubmissionStatus.PENDING_REVIEW) ?? 0;
     const approvedCount = countsMap.get(SubmissionStatus.APPROVED) ?? 0;
     const rejectedCount = countsMap.get(SubmissionStatus.REJECTED) ?? 0;
@@ -262,17 +305,23 @@ export class PledgeVideoService {
   static async getMetrics(actor: ModerationActor, contestId?: string) {
     this.assertAdmin(actor);
 
-    const countsByStatus = await prisma.submission.groupBy({
-      by: ['status'],
-      where: {
-        domain: VideoDomain.PLEDGE,
-        deletedAt: null,
-        ...(contestId ? { contestId } : {}),
-      },
-      _count: { _all: true },
-    });
+    const countsByStatus = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('submissions')
+      .aggregate<{ _id: SubmissionStatus; count: number }>([
+        {
+          $match: {
+            domain: VideoDomain.PLEDGE,
+            deletedAt: null,
+            ...(contestId ? { contestId } : {}),
+          },
+        },
+        { $group: { _id: '$status', count: { $sum: 1 } } },
+      ])
+      .toArray();
 
-    const countsMap = new Map(countsByStatus.map((c) => [c.status, c._count._all]));
+    const countsMap = new Map(countsByStatus.map((c) => [c._id, c.count]));
     const pending = countsMap.get(SubmissionStatus.PENDING_REVIEW) ?? 0;
     const approved = countsMap.get(SubmissionStatus.APPROVED) ?? 0;
     const rejected = countsMap.get(SubmissionStatus.REJECTED) ?? 0;
@@ -298,45 +347,40 @@ export class PledgeVideoService {
   static async getVideoById(actor: ModerationActor, id: string) {
     this.assertAdmin(actor);
 
-    const submission = await prisma.submission.findUnique({
-      where: { id },
-      include: submissionInclude,
-    });
-
-    if (!submission || submission.domain !== VideoDomain.PLEDGE) {
+    const doc = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('submissions')
+      .findOne({ _id: id });
+    if (!doc || doc.domain !== VideoDomain.PLEDGE) {
       throw new NotFoundError('Pledge video not found');
     }
 
-    return toPledgeVideoView(submission);
+    return toPledgeVideoView(await hydratePledge(doc));
   }
 
   static async getPlaybackUrl(actor: ModerationActor, id: string) {
     this.assertAdmin(actor);
 
-    const submission = await prisma.submission.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        domain: true,
-        objectKey: true,
-        videoUrl: true,
-        thumbnailUrl: true,
-      },
-    });
+    const submission = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('submissions')
+      .findOne({ _id: id });
 
     if (!submission || submission.domain !== VideoDomain.PLEDGE) {
       throw new NotFoundError('Pledge video not found');
     }
 
     const media = await resolveSubmissionMedia(
-      submission.objectKey,
-      submission.videoUrl,
-      submission.thumbnailUrl,
+      String(submission.objectKey),
+      String(submission.videoUrl),
+      (submission.thumbnailUrl as string | null) ?? null,
       { audience: 'restricted', expiresInSeconds: 3600 },
     );
 
     return {
-      id: submission.id,
+      id: String(submission._id),
       videoUrl: media.videoUrl,
       thumbnailUrl: media.thumbnailUrl,
       playbackUrl: media.videoUrl,
@@ -383,53 +427,30 @@ export class PledgeVideoService {
    * Public list of approved Pledge videos for guests and creators.
    */
   static async listPublicVideos(query: ListPublicPledgeVideosQuery) {
-    const where: Prisma.SubmissionWhereInput = {
-      domain: VideoDomain.PLEDGE,
-      status: SubmissionStatus.APPROVED,
-      deletedAt: null,
-    };
-
-    if (query.contestId) {
-      where.contestId = query.contestId;
-    }
-
-    if (query.cycleMonth) {
-      where.contest = { cycleMonth: query.cycleMonth };
-    }
-
-    if (query.categoryId && query.categoryId !== 'ALL') {
-      where.categoryId = query.categoryId;
-    }
-
-    if (query.search && query.search.trim()) {
-      const term = query.search.trim();
-      where.OR = [
-        { title: { contains: term, mode: 'insensitive' } },
-        { creator: { name: { contains: term, mode: 'insensitive' } } },
-      ];
-    }
-
-    let orderBy: Prisma.SubmissionOrderByWithRelationInput = { createdAt: 'desc' };
-    if (query.sortBy === 'score') {
-      orderBy = { communityScore: 'desc' };
-    } else if (query.sortBy === 'votes') {
-      orderBy = { totalVotes: 'desc' };
-    }
+    const where = await pledgeFilter({ ...query, approvedOnly: true });
+    const sort: Record<string, 1 | -1> =
+      query.sortBy === 'score'
+        ? { communityScore: -1 }
+        : query.sortBy === 'votes'
+          ? { totalVotes: -1 }
+          : { createdAt: -1 };
 
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const skip = (page - 1) * limit;
+    const db = await getMongoDb();
 
-    const [rows, totalFiltered] = await Promise.all([
-      prisma.submission.findMany({
-        where,
-        include: submissionInclude,
-        orderBy,
-        skip,
-        take: limit,
-      }),
-      prisma.submission.count({ where }),
+    const [docs, totalFiltered] = await Promise.all([
+      db
+        .collection<MongoDoc>('submissions')
+        .find(where)
+        .sort(sort)
+        .skip(skip)
+        .limit(limit)
+        .toArray(),
+      db.collection<MongoDoc>('submissions').countDocuments(where),
     ]);
+    const rows = await Promise.all(docs.map(hydratePledge));
 
     const items = await Promise.all(
       rows.map(async (row) => {
@@ -490,19 +511,17 @@ export class PledgeVideoService {
    * Public detail and playback for a single approved Pledge video.
    */
   static async getPublicVideoById(id: string) {
-    const submission = await prisma.submission.findFirst({
-      where: {
-        id,
-        domain: VideoDomain.PLEDGE,
-        status: SubmissionStatus.APPROVED,
-        deletedAt: null,
-      },
-      include: submissionInclude,
+    const doc = await (await getMongoDb()).collection<MongoDoc>('submissions').findOne({
+      _id: id,
+      domain: VideoDomain.PLEDGE,
+      status: SubmissionStatus.APPROVED,
+      deletedAt: null,
     });
 
-    if (!submission) {
+    if (!doc) {
       throw new NotFoundError('Pledge video not found or not approved');
     }
+    const submission = await hydratePledge(doc);
 
     const media = await resolveSubmissionMedia(
       submission.objectKey,

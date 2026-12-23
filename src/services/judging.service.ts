@@ -1,5 +1,6 @@
 import { ContestStatus, Prisma, Role, SubmissionStatus } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { isDuplicateKeyError } from '../utils/mongo-id.js';
+import { withMongoTransaction } from '../utils/mongo-tx.js';
 import { ContestRepository } from '../repositories/contest.repository.js';
 import {
   InsertRatingData,
@@ -111,16 +112,14 @@ export interface JudgingQueueView {
   items: JudgingQueueItem[];
 }
 
-type TransactionClient = Prisma.TransactionClient;
+type TransactionClient = unknown;
 type TransactionRunner = <T>(fn: (tx: TransactionClient) => Promise<T>) => Promise<T>;
 
-let runTransaction: TransactionRunner = (fn) =>
-  prisma.$transaction(fn, { maxWait: 10000, timeout: 30000 });
+let runTransaction: TransactionRunner = (fn) => withMongoTransaction(fn);
 
-/** Test seam. Pass null to restore prisma.$transaction. */
+/** Test seam. Pass null to restore the MongoDB transaction runner. */
 export function setJudgingTransactionRunner(runner: TransactionRunner | null): void {
-  runTransaction =
-    runner ?? ((fn) => prisma.$transaction(fn, { maxWait: 10000, timeout: 30000 }));
+  runTransaction = runner ?? ((fn) => withMongoTransaction(fn));
 }
 
 export const RATING_MIN = 1;
@@ -155,7 +154,11 @@ export interface RateSubmissionResult extends CommunityScoreResult {
 }
 
 function isUniqueConflict(error: unknown): boolean {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+  return (
+    isDuplicateKeyError(error) ||
+    (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') ||
+    (error instanceof ConflictError && error.message === ALREADY_RATED_MESSAGE)
+  );
 }
 
 function assertVoter(voter: JudgingVoter | null): void {

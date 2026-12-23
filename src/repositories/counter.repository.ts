@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
 import {
   CounterPending,
   CounterRecord,
@@ -164,9 +166,8 @@ function toRecord(row: {
   };
 }
 
-function toData(record: CounterRecord): Prisma.RipskisCounterUncheckedCreateInput {
+function toData(record: CounterRecord) {
   return {
-    id: COUNTER_ID,
     startingEstimate: record.startingEstimate,
     remainderMicros: record.remainderMicros,
     anchorAt: record.anchorAt,
@@ -185,61 +186,112 @@ function toData(record: CounterRecord): Prisma.RipskisCounterUncheckedCreateInpu
     specialMonth: record.specialMonth,
     specialDay: record.specialDay,
     specialMode: record.specialMode,
-    specialDates: record.specialDates as unknown as Prisma.InputJsonValue,
-    pendingConfig:
-      record.pending === null
-        ? Prisma.JsonNull
-        : (record.pending as unknown as Prisma.InputJsonValue),
+    specialDates: record.specialDates,
+    pendingConfig: record.pending,
     timezone: record.timezone,
     provisional: record.provisional,
     title: record.title,
     subtitle: record.subtitle,
+    updatedAt: new Date(),
     updatedById: record.updatedById,
   };
 }
 
-const prismaStore: CounterStore = {
+function fromDoc(row: MongoDoc) {
+  return toRecord({
+    startingEstimate: String(row.startingEstimate),
+    remainderMicros: Number(row.remainderMicros),
+    anchorAt: row.anchorAt as Date,
+    paused: Boolean(row.paused),
+    enabled: Boolean(row.enabled),
+    frozenHits: (row.frozenHits as string | null) ?? null,
+    estimatedUsers: String(row.estimatedUsers),
+    averageUsesPerUserPerDay: Number(row.averageUsesPerUserPerDay),
+    manualRatePerSecond:
+      row.manualRatePerSecond == null ? null : Number(row.manualRatePerSecond),
+    useAssumptions: Boolean(row.useAssumptions),
+    baseRatePerSecond: Number(row.baseRatePerSecond),
+    weekdayMultipliers: row.weekdayMultipliers as Prisma.JsonValue,
+    fridayBoost: Number(row.fridayBoost),
+    weekendBoost: Number(row.weekendBoost),
+    april20Multiplier: Number(row.april20Multiplier),
+    specialMonth: Number(row.specialMonth),
+    specialDay: Number(row.specialDay),
+    specialMode: String(row.specialMode),
+    specialDates: row.specialDates as Prisma.JsonValue,
+    pendingConfig: (row.pendingConfig as Prisma.JsonValue | null) ?? null,
+    timezone: String(row.timezone),
+    provisional: Boolean(row.provisional),
+    title: String(row.title),
+    subtitle: String(row.subtitle),
+    updatedAt: row.updatedAt as Date,
+    updatedById: (row.updatedById as string | null) ?? null,
+  });
+}
+
+const mongoStore: CounterStore = {
   async load() {
-    const row = await prisma.ripskisCounter.findUnique({ where: { id: COUNTER_ID } });
-    return row ? toRecord(row) : null;
+    const row = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('ripskis_counter')
+      .findOne({ _id: COUNTER_ID });
+    return row ? fromDoc(row) : null;
   },
   async createIfMissing(record) {
-    const row = await prisma.ripskisCounter.upsert({
-      where: { id: COUNTER_ID },
-      create: toData(record),
-      update: {},
-    });
-    return toRecord(row);
+    const collection = (await getMongoDb()).collection<MongoDoc>('ripskis_counter');
+    await collection.updateOne(
+      { _id: COUNTER_ID },
+      { $setOnInsert: { ...toData(record), _id: COUNTER_ID } },
+      { upsert: true },
+    );
+    const row = await collection.findOne({ _id: COUNTER_ID });
+    return fromDoc(row!);
   },
   async save(record, audit) {
-    const row = await prisma.$transaction(async (tx) => {
-      const saved = await tx.ripskisCounter.update({
-        where: { id: COUNTER_ID },
-        data: toData(record),
+    const db = await getMongoDb();
+    const session = db.client.startSession();
+    try {
+      let saved: MongoDoc | null = null;
+      await session.withTransaction(async () => {
+        saved = await db
+          .collection<MongoDoc>('ripskis_counter')
+          .findOneAndUpdate(
+            { _id: COUNTER_ID },
+            { $set: toData(record) },
+            { returnDocument: 'after', session },
+          );
+        if (audit) {
+          await db.collection<MongoDoc>('ripskis_counter_audits').insertOne(
+            {
+              _id: randomUUID(),
+              actorId: audit.actorId,
+              createdAt: audit.createdAt,
+              before: audit.before,
+              after: audit.after,
+            },
+            { session },
+          );
+        }
       });
-      if (audit) {
-        await tx.ripskisCounterAudit.create({
-          data: {
-            actorId: audit.actorId,
-            createdAt: audit.createdAt,
-            before: audit.before as Prisma.InputJsonValue,
-            after: audit.after as Prisma.InputJsonValue,
-          },
-        });
-      }
-      return saved;
-    });
-    return toRecord(row);
+      return fromDoc(saved!);
+    } finally {
+      await session.endSession();
+    }
   },
   async listAudits(limit) {
-    const rows = await prisma.ripskisCounterAudit.findMany({
-      orderBy: { createdAt: 'desc' },
-      take: limit,
-    });
+    const rows = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('ripskis_counter_audits')
+      .find({})
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .toArray();
     return rows.map((row) => ({
-      id: row.id,
-      actorId: row.actorId,
-      createdAt: row.createdAt.toISOString(),
+      id: String(row._id),
+      actorId: String(row.actorId),
+      createdAt: (row.createdAt as Date).toISOString(),
       before: row.before,
       after: row.after,
     }));
@@ -253,5 +305,5 @@ export function setCounterStoreForTests(store: CounterStore | null): void {
 }
 
 export function getCounterStore(): CounterStore {
-  return override ?? prismaStore;
+  return override ?? mongoStore;
 }

@@ -1,14 +1,6 @@
-import { prisma } from '../config/database.js';
-
-const commentInclude = {
-  author: {
-    select: {
-      id: true,
-      name: true,
-      avatarObjectKey: true,
-    },
-  },
-} as const;
+import { randomUUID } from 'node:crypto';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
 
 export type CommentRecord = {
   id: string;
@@ -23,21 +15,46 @@ export type CommentRecord = {
   };
 };
 
+async function withAuthor(doc: MongoDoc): Promise<CommentRecord> {
+  const author = await (
+    await getMongoDb()
+  )
+    .collection<MongoDoc>('users')
+    .findOne({ _id: doc.authorId }, { projection: { name: 1, avatarObjectKey: 1 } });
+  return {
+    id: String(doc._id),
+    submissionId: String(doc.submissionId),
+    authorId: String(doc.authorId),
+    body: String(doc.body),
+    createdAt: doc.createdAt as Date,
+    author: {
+      id: String(doc.authorId),
+      name: String(author?.name ?? ''),
+      avatarObjectKey: (author?.avatarObjectKey as string | null) ?? null,
+    },
+  };
+}
+
 export class CommentRepository {
-  /**
-   * Newest first. Product ordering is NOT SPECIFIED; this is the API default.
-   */
   static async listBySubmissionId(submissionId: string): Promise<CommentRecord[]> {
-    return prisma.comment.findMany({
-      where: { submissionId },
-      include: commentInclude,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    });
+    const docs = await (
+      await getMongoDb()
+    )
+      .collection<MongoDoc>('comments')
+      .find({ submissionId })
+      .sort({ createdAt: -1, _id: -1 })
+      .toArray();
+    return Promise.all(docs.map(withAuthor));
   }
 
   static async countForCreator(creatorId: string): Promise<number> {
-    return prisma.comment.count({
-      where: { submission: { creatorId } },
+    const db = await getMongoDb();
+    const submissionIds = await db.collection<MongoDoc>('submissions').distinct('_id', {
+      creatorId,
+    });
+    if (submissionIds.length === 0) return 0;
+    return db.collection<MongoDoc>('comments').countDocuments({
+      submissionId: { $in: submissionIds },
     });
   }
 
@@ -46,9 +63,14 @@ export class CommentRepository {
     authorId: string;
     body: string;
   }): Promise<CommentRecord> {
-    return prisma.comment.create({
-      data,
-      include: commentInclude,
-    });
+    const doc = {
+      _id: randomUUID(),
+      submissionId: data.submissionId,
+      authorId: data.authorId,
+      body: data.body,
+      createdAt: new Date(),
+    };
+    await (await getMongoDb()).collection<MongoDoc>('comments').insertOne(doc);
+    return withAuthor(doc);
   }
 }

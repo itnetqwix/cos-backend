@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { ContestStatus, Prisma } from '@prisma/client';
-import type { ClientSession, Filter } from 'mongodb';
+import type { Filter } from 'mongodb';
 import { getMongoDb } from '../config/mongodb.js';
 import type { MongoDoc } from '../utils/mongo-doc.js';
 import { ConflictError } from '../utils/response.js';
 import { isDuplicateKeyError, withApiId } from '../utils/mongo-id.js';
+import { asMongoSession } from '../utils/mongo-tx.js';
 
 type ContestDoc = {
   _id: string;
@@ -296,38 +297,27 @@ export class ContestRepository {
     winnersData: Prisma.InputJsonValue,
     _tx?: unknown,
   ): Promise<ContestRecord> {
-    void _tx;
     const doc = await (
       await contests()
     ).findOneAndUpdate(
       { _id: id },
       { $set: { winnersData: winnersData as Prisma.JsonValue, updatedAt: new Date() } },
-      { returnDocument: 'after' },
+      { returnDocument: 'after', session: asMongoSession(_tx) },
     );
     if (!doc) throw new Error('Contest not found');
     return (await hydrate(doc))!;
   }
 
-  static async lockById(id: string, _tx?: unknown): Promise<ContestRecord | null> {
-    void _tx;
-    const db = await getMongoDb();
-    const session: ClientSession = db.client.startSession();
-    try {
-      let locked: ContestRecord | null = null;
-      await session.withTransaction(async () => {
-        const doc = await db
-          .collection<ContestDoc>('contests')
-          .findOneAndUpdate(
-            { _id: id },
-            { $set: { updatedAt: new Date() } },
-            { returnDocument: 'after', session },
-          );
-        locked = await hydrate(doc);
-      });
-      return locked;
-    } finally {
-      await session.endSession();
-    }
+  static async lockById(id: string, tx?: unknown): Promise<ContestRecord | null> {
+    const session = asMongoSession(tx);
+    const doc = await (
+      await contests()
+    ).findOneAndUpdate(
+      { _id: id },
+      { $set: { updatedAt: new Date() } },
+      { returnDocument: 'after', session },
+    );
+    return hydrate(doc);
   }
 
   static async listCertifiedPledge(): Promise<ContestRecord[]> {

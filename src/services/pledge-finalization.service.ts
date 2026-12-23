@@ -3,7 +3,7 @@ import { ContestRepository } from '../repositories/contest.repository.js';
 import { AuditLogRepository } from '../repositories/audit-log.repository.js';
 import { RatingRepository } from '../repositories/rating.repository.js';
 import { SubmissionRepository } from '../repositories/submission.repository.js';
-import { prisma } from '../config/database.js';
+import { withMongoTransaction } from '../utils/mongo-tx.js';
 import { PLEDGE_SERIES_SLUG } from './contest-schedule.js';
 import {
   countDistinctVoters,
@@ -522,17 +522,15 @@ function asSnapshot(value: unknown): WinnerSnapshot | null {
   return snapshot;
 }
 
-type WinnerCorrectionTransaction = <T>(
-  fn: (tx: Prisma.TransactionClient) => Promise<T>,
-) => Promise<T>;
+type WinnerCorrectionTransaction = <T>(fn: (tx: unknown) => Promise<T>) => Promise<T>;
 
-let runWinnerCorrection: WinnerCorrectionTransaction = (fn) => prisma.$transaction(fn);
+let runWinnerCorrection: WinnerCorrectionTransaction = (fn) => withMongoTransaction(fn);
 
-/** Test seam. Pass null to restore prisma.$transaction. */
+/** Test seam. Pass null to restore the MongoDB transaction runner. */
 export function setWinnerCorrectionTransaction(
   runner: WinnerCorrectionTransaction | null,
 ): void {
-  runWinnerCorrection = runner ?? ((fn) => prisma.$transaction(fn));
+  runWinnerCorrection = runner ?? ((fn) => withMongoTransaction(fn));
 }
 
 export class PledgeFinalizationService {

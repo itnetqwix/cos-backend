@@ -1,5 +1,6 @@
 import { ContestStatus, Role } from '@prisma/client';
-import { prisma } from '../config/database.js';
+import { getMongoDb } from '../config/mongodb.js';
+import type { MongoDoc } from '../utils/mongo-doc.js';
 import { ForbiddenError } from '../utils/response.js';
 import { PLEDGE_SERIES_SLUG } from './contest-schedule.js';
 import {
@@ -108,31 +109,70 @@ export class PledgeCreatorHistoryService {
     }
 
     // 1. Fetch all Pledge monthly cycles, newest cycleMonth first
-    const cycles = await prisma.contest.findMany({
-      where: { seriesSlug: PLEDGE_SERIES_SLUG, cycleMonth: { not: null } },
-      orderBy: { cycleMonth: 'desc' },
-    });
+    const db = await getMongoDb();
+    const cycleDocs = await db
+      .collection<MongoDoc>('contests')
+      .find({ seriesSlug: PLEDGE_SERIES_SLUG, cycleMonth: { $ne: null } })
+      .sort({ cycleMonth: -1 })
+      .toArray();
+    const cycles = cycleDocs.map((cycle) => ({
+      ...(cycle as MongoDoc),
+      id: String(cycle._id),
+    })) as Array<MongoDoc & { id: string }>;
 
     // 2. Fetch all submissions belonging to this creator for Pledge contests
     // We intentionally do NOT filter out deletedAt: null so that replaced/archived versions are included.
-    const allCreatorSubmissions = await prisma.submission.findMany({
-      where: {
-        creatorId: actor.id,
-        contest: { seriesSlug: PLEDGE_SERIES_SLUG, cycleMonth: { not: null } },
-      },
-      include: {
-        contest: true,
-        ratings: {
-          select: {
-            rating: true,
-            categoryScores: true,
-            userId: true,
-            guestVoterId: true,
-          },
-        },
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    });
+    const pledgeContestIds = cycles.map((cycle) => cycle.id);
+    const submissionDocs =
+      pledgeContestIds.length === 0
+        ? []
+        : await db
+            .collection<MongoDoc>('submissions')
+            .find({ creatorId: actor.id, contestId: { $in: pledgeContestIds } })
+            .sort({ createdAt: -1, _id: -1 })
+            .toArray();
+    const submissionIds = submissionDocs.map((row) => String(row._id));
+    const ratingDocs =
+      submissionIds.length === 0
+        ? []
+        : await db
+            .collection<MongoDoc>('ratings')
+            .find({ submissionId: { $in: submissionIds } })
+            .toArray();
+    const ratingsBySubmission = new Map<string, typeof ratingDocs>();
+    for (const rating of ratingDocs) {
+      const key = String(rating.submissionId);
+      const list = ratingsBySubmission.get(key) ?? [];
+      list.push(rating);
+      ratingsBySubmission.set(key, list);
+    }
+    const contestById = new Map(cycles.map((cycle) => [cycle.id, cycle]));
+    const allCreatorSubmissions = submissionDocs.map((sub) => ({
+      ...(sub as MongoDoc),
+      id: String(sub._id),
+      contestId: String(sub.contestId),
+      tags: Array.isArray(sub.tags) ? (sub.tags as string[]) : [],
+      contest: contestById.get(String(sub.contestId)),
+      ratings: (ratingsBySubmission.get(String(sub._id)) ?? []).map((rating) => ({
+        rating: Number(rating.rating),
+        categoryScores: rating.categoryScores,
+        userId: (rating.userId as string | null) ?? null,
+        guestVoterId: (rating.guestVoterId as string | null) ?? null,
+      })),
+    })) as Array<
+      MongoDoc & {
+        id: string;
+        contestId: string;
+        tags: string[];
+        contest: (MongoDoc & { id: string }) | undefined;
+        ratings: Array<{
+          rating: number;
+          categoryScores: unknown;
+          userId: string | null;
+          guestVoterId: string | null;
+        }>;
+      }
+    >;
 
     // Determine current cycle (ACTIVE cycle or first cycle)
     const activeCycle =
@@ -344,6 +384,7 @@ export class PledgeCreatorHistoryService {
     for (const [contestId, cycleSubs] of submissionsByContest.entries()) {
       if (handledContestIds.has(contestId) || cycleSubs.length === 0) continue;
       const cycle = cycleSubs[0]!.contest;
+      if (!cycle) continue;
       const cycleMonth = cycle.cycleMonth ?? '';
       const published = publishedResult(cycle.status, cycle.winnersData);
       const isCurrentMonth = cycle.id === activeCycle?.id;

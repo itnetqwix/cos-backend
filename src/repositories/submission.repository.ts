@@ -5,6 +5,7 @@ import { CASE_INSENSITIVE_COLLATION, getMongoDb } from '../config/mongodb.js';
 import type { MongoDoc } from '../utils/mongo-doc.js';
 import { ConflictError, NotFoundError } from '../utils/response.js';
 import { isDuplicateKeyError, withApiId } from '../utils/mongo-id.js';
+import { asMongoSession } from '../utils/mongo-tx.js';
 
 type SubmissionDoc = {
   _id: string;
@@ -362,8 +363,10 @@ export class SubmissionRepository {
     return docs.map((doc) => ({ id: doc._id, title: doc.title }));
   }
 
-  static async findById(id: string): Promise<SubmissionRecord | null> {
-    const doc = await (await submissions()).findOne({ _id: id });
+  static async findById(id: string, tx?: unknown): Promise<SubmissionRecord | null> {
+    const doc = await (
+      await submissions()
+    ).findOne({ _id: id }, { session: asMongoSession(tx) });
     return doc ? toRecord(doc) : null;
   }
 
@@ -507,7 +510,7 @@ export class SubmissionRepository {
     _tx?: unknown,
   ): Promise<SubmissionRecord> {
     void _tx;
-    const current = await this.findById(id);
+    const current = await this.findById(id, _tx);
     if (!current) throw new NotFoundError('Submission not found');
     if (
       current.contest.status === ContestStatus.COMPLETED ||
@@ -535,7 +538,7 @@ export class SubmissionRepository {
           updatedAt: new Date(),
         },
       },
-      { returnDocument: 'after' },
+      { returnDocument: 'after', session: asMongoSession(_tx) },
     );
     if (!doc) throw new NotFoundError('Submission not found');
     return toRecord(doc);
