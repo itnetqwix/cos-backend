@@ -40,8 +40,8 @@
  * `STORAGE_PROVIDER` is `s3`. There is no disk storage provider.
  * Missing AWS config does not fall back to local files.
  *
- * Admin bootstrap reads `RIPSKIS_ADMIN_EMAIL`, `RIPSKIS_ADMIN_PASSWORD`, and
- * `RIPSKIS_ADMIN_NAME` from the process environment in the bootstrap script.
+ * Admin bootstrap reads `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_NAME`, or the
+ * legacy `RIPSKIS_ADMIN_*` names, from CLI flags or the process environment.
  * Those keys are not required to boot the API.
  */
 import dotenv from 'dotenv';

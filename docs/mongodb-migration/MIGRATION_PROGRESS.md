@@ -18,8 +18,9 @@ Single source of truth. Status values only:
 | Connection verify | Ready — ping ok, replica set `atlas-huvxjm-shard-0`, transactions ok |
 | Unique / partial unique / collation indexes | Ready — 85/85 present via `listIndexes()`; 80 unique, 31 partial, 5 collation |
 | Duplicate-slug probe | Ready — duplicate rejected, probe docs cleaned up |
-| Neon `cos-backend` catalog audit | Blocked — quota exceeded; resets 2027-01-01 |
+| Neon `cos-backend` catalog audit | Blocked — quota exceeded; resets 2027-01-01. Launch will not wait. |
 | `ripskis_production` | Not created |
+| Phase 10 cutover | Live on `ripskis_staging` at `6a12113`. Health HTTP 200, `database: up`. `main` untouched. See `AWS_DEPLOYMENT_PLAN.md`. |
 
 ## Modules
 
@@ -50,3 +51,4 @@ Phase 6 Batch 2 tests: 4 staging integration tests passed against `ripskis_stagi
 Phase 6 Batch 3 tests: 5 staging integration tests passed against `ripskis_staging`. Synthetic Batch 3 documents cleaned up (0 leftover).
 Phase 6 Batch 4 tests: 8 staging integration tests passed against `ripskis_staging`. Synthetic Batch 4 documents cleaned up (0 leftover).
 Phase 7: PrismaClient, prisma plugin, and Prisma error checks removed from runtime. Backend build passed. Backend tests: 738 passed, 0 failed; pledge isolated postgres suite skipped because the isolated database was not selected. `/api/v1/health` returned 200 with `database: up`. Frontend typecheck and production build passed. Frontend unit tests: 477 passed, 2 failed on pre-existing UI source audits unrelated to the API envelope. Synthetic Phase 7 documents cleaned up (0 leftover).
+Phase 10: production cutover preparation only. No `main` push, EC2 `.env` edit, or `ripskis-backend` reload.
