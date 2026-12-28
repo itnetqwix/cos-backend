@@ -8,17 +8,26 @@ import {
 import { DatingProfileRepository } from '../../src/repositories/dating-profile.repository.js';
 import { DatingGeocodeService, toPlaceSuggestion } from '../../src/services/dating-geocode.service.js';
 import {
+  ONBOARDING_STEPS,
   firstBlockingStep,
   hasProfileCore,
   onboardingStepError,
   type OnboardingAnswers,
 } from '../../src/services/dating-onboarding-steps.js';
+import { onboardingAnswersSchema } from '../../src/schemas/dating-onboarding.schema.js';
+import {
+  DATING_CONSUMPTION_HABITS,
+  DATING_ETHNICITIES,
+  DATING_METHODS,
+} from '../../src/services/dating-constants.js';
 import {
   assertAnswersValid,
   DatingOnboardingService,
   maskPhone,
   mergeAnswers,
+  presentOnboarding,
   profileDetails,
+  profileInput,
 } from '../../src/services/dating-onboarding.service.js';
 import { normalizePhone } from '../../src/services/dating-phone.service.js';
 import {
@@ -90,6 +99,44 @@ function profileRow(overrides: Record<string, unknown> = {}) {
 }
 
 describe('Ripmates onboarding rules', () => {
+  it('supports removed pronouns step, multi-select intention, and updated lifestyle catalogs', async () => {
+    assert.equal((ONBOARDING_STEPS as readonly string[]).includes('pronouns'), false);
+    assert.equal(DATING_ETHNICITIES[0], 'WHITE_CAUCASIAN');
+    assert.ok(DATING_CONSUMPTION_HABITS.includes('Always'));
+    assert.equal(DATING_METHODS.length, 9);
+
+    assert.equal(
+      onboardingStepError('intention', { intention: ['LONG_TERM', 'CASUAL'] }, PASSED, NOW),
+      null,
+    );
+    assert.ok(onboardingStepError('intention', { intention: [] }, PASSED, NOW));
+    assert.equal(onboardingStepError('intention', { intention: 'LONG_TERM' }, PASSED, NOW), null);
+
+    assert.equal(
+      onboardingAnswersSchema.safeParse({ intention: ['LONG_TERM', 'NEW_FRIENDS'] }).success,
+      true,
+    );
+    assert.equal(onboardingAnswersSchema.safeParse({ intention: 'LONG_TERM' }).success, true);
+    assert.equal(onboardingAnswersSchema.safeParse({ intention: [] }).success, true);
+    assert.equal(
+      onboardingAnswersSchema.safeParse({ cannabisOccasions: ['Weekends', 'Always'] }).success,
+      true,
+    );
+    assert.equal(
+      onboardingAnswersSchema.safeParse({ cannabisMethods: [...DATING_METHODS] }).success,
+      true,
+    );
+
+    const mapped = profileInput(
+      { ...core, intention: ['CASUAL', 'NEW_FRIENDS'] },
+      false,
+    );
+    assert.equal(mapped.datingIntention, 'CASUAL');
+
+    const resumed = await presentOnboarding(onboardingRow({ currentStep: 'pronouns' }) as never, null);
+    assert.equal(resumed.currentStep, 'height');
+  });
+
   it('requires every earlier required step before a later step', () => {
     assert.equal(firstBlockingStep('photos', core, PASSED, NOW), null);
     const noName = { ...core, lastName: undefined };

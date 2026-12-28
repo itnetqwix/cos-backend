@@ -61,16 +61,25 @@ const promptSchema = z.object({
 const datingOnboardingObject = z
   .object({
     displayName: z.string().trim().min(1).max(40),
-    birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    birthDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .optional(),
     age: z.number().int().min(18).max(120).optional(),
     ageConfirmed: z.literal(true),
     gender: z.enum(genderValues),
     interestedIn: z.array(z.enum(genderValues)).min(1).max(5),
     datingIntention: z.enum(intentionValues).optional(),
-    consumptionHabits: z.array(z.enum(DATING_CONSUMPTION_HABITS)).max(6).optional(),
+    consumptionHabits: z
+      .array(z.enum(DATING_CONSUMPTION_HABITS))
+      .max(DATING_CONSUMPTION_HABITS.length)
+      .optional(),
     favoriteStrains: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
     cannabisExperienceLevel: z.enum(experienceValues).optional(),
-    favoriteMethods: z.array(z.enum(DATING_METHODS)).max(8).optional(),
+    favoriteMethods: z
+      .array(z.enum(DATING_METHODS))
+      .max(DATING_METHODS.length)
+      .optional(),
     lifestyleInterests: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
     bio: z.string().trim().max(1000).nullable().optional(),
     city: z.string().trim().min(1).max(80),
@@ -93,7 +102,7 @@ const datingOnboardingObject = z
         genderDealbreaker: z.boolean().optional(),
         cannabisHabitsFilter: z
           .array(z.enum(DATING_CONSUMPTION_HABITS))
-          .max(6)
+          .max(DATING_CONSUMPTION_HABITS.length)
           .optional(),
         cannabisHabitsDealbreaker: z.boolean().optional(),
         intentionsFilter: z.array(z.enum(intentionValues)).max(5).optional(),
@@ -157,7 +166,10 @@ export const datingPreferencesPatchSchema = z
     distanceDealbreaker: z.boolean().optional(),
     targetGenders: z.array(z.enum(genderValues)).max(5).optional(),
     genderDealbreaker: z.boolean().optional(),
-    cannabisHabitsFilter: z.array(z.enum(DATING_CONSUMPTION_HABITS)).max(6).optional(),
+    cannabisHabitsFilter: z
+      .array(z.enum(DATING_CONSUMPTION_HABITS))
+      .max(DATING_CONSUMPTION_HABITS.length)
+      .optional(),
     cannabisHabitsDealbreaker: z.boolean().optional(),
     intentionsFilter: z.array(z.enum(intentionValues)).max(5).optional(),
     intentionsDealbreaker: z.boolean().optional(),

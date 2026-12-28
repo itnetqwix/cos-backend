@@ -100,7 +100,12 @@ export const onboardingAnswersSchema = z
     bio: z.string().trim().max(1000).nullable().optional(),
     interests: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
     openTo: z.array(z.enum(genderValues)).min(1).max(5).optional(),
-    intention: z.enum(intentionValues).optional(),
+    intention: z
+      .union([
+        z.enum(intentionValues),
+        z.array(z.enum(intentionValues)).max(intentionValues.length),
+      ])
+      .optional(),
     connectionTypes: z.array(z.enum(DATING_CONNECTION_TYPES)).max(5).optional(),
     educationShared: z.boolean().optional(),
     schoolStartYear: schoolYear,
@@ -122,8 +127,14 @@ export const onboardingAnswersSchema = z
     religion: z.enum(DATING_RELIGIONS).nullable().optional(),
     politics: z.enum(DATING_POLITICS).nullable().optional(),
     cannabisExperience: z.enum(experienceValues).optional(),
-    cannabisOccasions: z.array(z.enum(DATING_CONSUMPTION_HABITS)).max(8).optional(),
-    cannabisMethods: z.array(z.enum(DATING_METHODS)).max(9).optional(),
+    cannabisOccasions: z
+      .array(z.enum(DATING_CONSUMPTION_HABITS))
+      .max(DATING_CONSUMPTION_HABITS.length)
+      .optional(),
+    cannabisMethods: z
+      .array(z.enum(DATING_METHODS))
+      .max(DATING_METHODS.length)
+      .optional(),
     cannabisVibes: z.array(z.enum(DATING_CANNABIS_VIBES)).max(5).optional(),
     favoriteStrains: z.array(z.string().trim().min(1).max(40)).max(12).optional(),
     prompts: z

@@ -206,13 +206,16 @@ export function profileInput(
     location.longitude !== undefined
       ? { latitude: location.latitude, longitude: location.longitude }
       : {};
+  const primaryIntention = Array.isArray(answers.intention)
+    ? answers.intention[0]
+    : answers.intention;
   return {
     displayName: answers.firstName.trim(),
     birthDate: answers.birthDate,
     ageConfirmed: true,
     gender: answers.gender as DatingGender,
     interestedIn: answers.openTo as DatingGender[],
-    datingIntention: answers.intention as DatingIntention | undefined,
+    datingIntention: primaryIntention as DatingIntention | undefined,
     consumptionHabits: answers.cannabisOccasions,
     favoriteStrains: answers.favoriteStrains,
     cannabisExperienceLevel:
@@ -317,8 +320,10 @@ export async function presentOnboarding(
     ? await DatingVerificationRepository.latestForProfile(profile.id)
     : null;
   const provider = getPhoneOtpProvider();
+  const currentStep =
+    onboarding.currentStep === 'pronouns' ? 'height' : onboarding.currentStep;
   return {
-    currentStep: onboarding.currentStep,
+    currentStep,
     answers: readAnswers(onboarding.answers),
     completedAt: onboarding.completedAt?.toISOString() ?? null,
     phone: {

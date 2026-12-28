@@ -22,6 +22,7 @@ export const DATING_CONSUMPTION_HABITS = [
   'Edibles Only',
   'Evenings',
   'Regularly',
+  'Always',
 ] as const;
 
 export const DATING_METHODS = [
@@ -67,6 +68,7 @@ export const DATING_PRONOUNS = [
 ] as const;
 
 export const DATING_ETHNICITIES = [
+  'WHITE_CAUCASIAN',
   'BLACK_AFRICAN_DESCENT',
   'EAST_ASIAN',
   'HISPANIC_LATINO',
@@ -75,7 +77,6 @@ export const DATING_ETHNICITIES = [
   'PACIFIC_ISLANDER',
   'SOUTH_ASIAN',
   'SOUTHEAST_ASIAN',
-  'WHITE_CAUCASIAN',
   'SELF_DESCRIBE',
   'PREFER_NOT_TO_SAY',
 ] as const;

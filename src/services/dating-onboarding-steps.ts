@@ -8,7 +8,6 @@ export const ONBOARDING_STEPS = [
   'birthday',
   'location',
   'gender',
-  'pronouns',
   'height',
   'ethnicity',
   'sexuality',
@@ -67,7 +66,7 @@ export interface OnboardingAnswers {
   bio?: string | null;
   interests?: string[];
   openTo?: string[];
-  intention?: string;
+  intention?: string | string[];
   connectionTypes?: string[];
   educationShared?: boolean;
   schoolStartYear?: number | null;
@@ -143,8 +142,12 @@ export function onboardingStepError(
       return answers.openTo && answers.openTo.length > 0
         ? null
         : 'Choose who you are open to dating.';
-    case 'intention':
-      return answers.intention ? null : 'Choose what you are looking for.';
+    case 'intention': {
+      const hasIntention = Array.isArray(answers.intention)
+        ? answers.intention.length > 0
+        : Boolean(answers.intention);
+      return hasIntention ? null : 'Choose what you are looking for.';
+    }
     case 'photos':
       return context.imageCount > 0
         ? null
