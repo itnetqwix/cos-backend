@@ -188,6 +188,23 @@ export class DatingChatRepository {
     return { count: result.modifiedCount };
   }
 
+  static async deleteByMatchId(matchId: string) {
+    const conversation = await (
+      await datingCol('dating_conversations')
+    ).findOne({ matchId });
+    if (!conversation) return { deletedMessages: 0, deletedConversations: 0 };
+    const messages = await (
+      await datingCol('dating_messages')
+    ).deleteMany({ conversationId: conversation._id });
+    const conversations = await (
+      await datingCol('dating_conversations')
+    ).deleteOne({ _id: conversation._id });
+    return {
+      deletedMessages: messages.deletedCount,
+      deletedConversations: conversations.deletedCount,
+    };
+  }
+
   static async latestOtherMessage(conversationId: string, senderProfileId: string) {
     const row = await (
       await datingCol('dating_messages')

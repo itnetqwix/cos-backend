@@ -23,6 +23,7 @@ import {
   passesDistanceDealbreaker,
 } from '../../src/services/dating-discovery.service.js';
 import { DatingMatchService } from '../../src/services/dating-match.service.js';
+import { DatingQuotaService } from '../../src/services/dating-quota.service.js';
 import { DatingPhotoService } from '../../src/services/dating-photo.service.js';
 import {
   DatingProfileService,
@@ -156,6 +157,8 @@ describe('420 dating backend', { concurrency: false }, () => {
     blockFind: DatingSafetyRepository.findBlock,
     notify: DatingNotificationRepository.create,
     account: UserRepository.findAccountGate,
+    quotaAssert: DatingQuotaService.assertSwipe,
+    quotaRecord: DatingQuotaService.recordSwipe,
   };
   let previousStorage: StorageService | null = null;
   let app: FastifyInstance | null = null;
@@ -166,6 +169,9 @@ describe('420 dating backend', { concurrency: false }, () => {
     } catch {
       previousStorage = null;
     }
+    DatingQuotaService.assertSwipe = async () =>
+      ({ dailySwipes: 30, dailyLikes: 10 }) as never;
+    DatingQuotaService.recordSwipe = async () => undefined;
   });
 
   after(async () => {
@@ -195,6 +201,8 @@ describe('420 dating backend', { concurrency: false }, () => {
     DatingSafetyRepository.findBlock = originals.blockFind;
     DatingNotificationRepository.create = originals.notify;
     UserRepository.findAccountGate = originals.account;
+    DatingQuotaService.assertSwipe = originals.quotaAssert;
+    DatingQuotaService.recordSwipe = originals.quotaRecord;
     setStorageService(previousStorage);
     resetDatingListeners();
     resetDatingPresignBudget();

@@ -7,11 +7,15 @@ import {
   DatingProfileController,
 } from '../controllers/dating-profile.controller.js';
 import { DatingSafetyController } from '../controllers/dating-safety.controller.js';
+import { DatingMembershipController } from '../controllers/dating-membership.controller.js';
 import {
   DatingLivenessController,
   DatingOnboardingController,
 } from '../controllers/dating-onboarding.controller.js';
-import { authenticateDating, authenticateDatingModerator } from '../middleware/dating-auth.middleware.js';
+import {
+  authenticateDating,
+  authenticateDatingModerator,
+} from '../middleware/dating-auth.middleware.js';
 import {
   authCredentialRateLimit,
   datingHandoffExchangeRateLimit,
@@ -207,6 +211,33 @@ export async function registerDatingRoutes(fastify: FastifyInstance): Promise<vo
     '/dating/discover/pass',
     { schema: passDatingSwaggerSchema, onRequest: member() },
     DatingMatchController.pass,
+  );
+  fastify.post(
+    '/dating/discover/rewind',
+    { onRequest: member() },
+    DatingMembershipController.rewind,
+  );
+  fastify.get('/dating/membership/plans', DatingMembershipController.catalog);
+  fastify.get(
+    '/dating/membership',
+    { onRequest: member() },
+    DatingMembershipController.mine,
+  );
+  fastify.post(
+    '/dating/membership/activate',
+    { onRequest: member() },
+    DatingMembershipController.activate,
+  );
+  fastify.get(
+    '/dating/saves',
+    { onRequest: member() },
+    DatingMembershipController.listSaves,
+  );
+  fastify.post('/dating/saves', { onRequest: member() }, DatingMembershipController.save);
+  fastify.delete(
+    '/dating/saves/:id',
+    { onRequest: member() },
+    DatingMembershipController.unsave,
   );
   fastify.post(
     '/dating/likes',

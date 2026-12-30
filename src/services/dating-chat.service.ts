@@ -42,7 +42,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 async function loadConversation(userId: string, conversationId: string) {
   const profile = await requireDatingProfile(userId);
   const conversation = await DatingChatRepository.findById(conversationId);
-  if (!conversation) throw new NotFoundError('Conversation not found');
+  if (!conversation) throw new NotFoundError('This conversation is no longer available.');
   const match = conversation.match;
   if (match.profileLowId !== profile.id && match.profileHighId !== profile.id) {
     throw new NotFoundError('Conversation not found');
@@ -218,7 +218,11 @@ export class DatingChatService {
         body,
         relatedEntityId: conversationId,
       });
-      publishDating([assertSingleDatingOwner(other)], { type: 'message', conversationId, message: view });
+      publishDating([assertSingleDatingOwner(other)], {
+        type: 'message',
+        conversationId,
+        message: view,
+      });
     }
     return view;
   }

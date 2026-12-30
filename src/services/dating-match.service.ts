@@ -9,15 +9,19 @@ import {
 } from '../repositories/dating-safety.repository.js';
 import { DatingPhotoRepository } from '../repositories/dating-photo.repository.js';
 import {
-  AppError,
   ConflictError,
   ForbiddenError,
   NotFoundError,
   ValidationError,
 } from '../utils/response.js';
-import { HTTP_STATUS } from '../config/constants.js';
 import { assertSingleDatingOwner, requireDatingProfile } from './dating-access.js';
-import { DATING_COMMENT_MAX, DATING_LIKE_LIMIT_PER_DAY } from './dating-constants.js';
+import { DATING_COMMENT_MAX } from './dating-constants.js';
+import { DatingQuotaService } from './dating-quota.service.js';
+import {
+  assertFeature,
+  effectiveDatingTier,
+  getEntitlements,
+} from './dating-entitlements.js';
 import { assertDatingTextAllowed } from './dating-policy.js';
 import { readPrompts, datingPage, primaryPhoto } from './dating-view.js';
 import { presentPublicProfile } from './dating-profile.service.js';
@@ -122,16 +126,7 @@ export class DatingMatchService {
     }
     if (existing && input.isPass)
       throw new ConflictError('You already passed this profile');
-    if (!input.isPass) {
-      const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
-      const sent = await DatingLikeRepository.countSince(sender.id, since, false);
-      if (sent >= DATING_LIKE_LIMIT_PER_DAY) {
-        throw new AppError(
-          'You have reached the daily like limit',
-          HTTP_STATUS.TOO_MANY_REQUESTS,
-        );
-      }
-    }
+    await DatingQuotaService.assertSwipe(sender, !input.isPass);
     const like = existing
       ? await DatingLikeRepository.update(existing.id, {
           isPass: false,
@@ -147,6 +142,7 @@ export class DatingMatchService {
           targetType: input.isPass ? LikeTargetType.PROFILE : input.targetType,
           targetId,
         });
+    await DatingQuotaService.recordSwipe(sender.id, !input.isPass);
     if (input.isPass) return { passed: true, liked: false, isMatch: false, match: null };
 
     await DatingNotificationRepository.create({
@@ -207,7 +203,10 @@ export class DatingMatchService {
       }),
     ]);
     publishDating([assertSingleDatingOwner(sender)], { type: 'match', match: payload });
-    publishDating([assertSingleDatingOwner(receiver)], { type: 'match', match: receiverPayload });
+    publishDating([assertSingleDatingOwner(receiver)], {
+      type: 'match',
+      match: receiverPayload,
+    });
     return { liked: true, isMatch: true, match: payload };
   }
 
@@ -243,17 +242,44 @@ export class DatingMatchService {
     };
   }
 
-  static async listReceived(userId: string, page: number, limit: number) {
+  static async listReceived(
+    userId: string,
+    page: number,
+    limit: number,
+    sort?: 'recent' | 'priority',
+  ) {
     const profile = await requireDatingProfile(userId);
+    const entitlements = getEntitlements(effectiveDatingTier(profile));
     const [matched, blocked] = await Promise.all([
       DatingMatchRepository.partnerIds(profile.id),
       DatingSafetyRepository.blockedIds(profile.id),
     ]);
+    if (!entitlements.seeIncomingLikes) {
+      const total = await DatingLikeRepository.countReceived({
+        receiverProfileId: profile.id,
+        excludedSenderIds: [...matched, ...blocked],
+      });
+      return {
+        ...datingPage([], total, page, limit),
+        locked: true,
+        requiredTier: 'BLOOM' as const,
+      };
+    }
+    if (sort === 'priority' || sort === 'recent') {
+      if (sort !== 'recent') {
+        assertFeature(
+          profile,
+          'sortIncomingLikes',
+          'Upgrade to BLOOM to sort incoming likes',
+        );
+      }
+    }
     const result = await DatingLikeRepository.listReceived({
       receiverProfileId: profile.id,
       excludedSenderIds: [...matched, ...blocked],
       skip: (page - 1) * limit,
       take: limit,
+      sort: entitlements.seeIncomingLikes ? (sort ?? 'priority') : 'recent',
     });
     const items = await Promise.all(
       result.rows.map(async (like) => {
@@ -272,7 +298,11 @@ export class DatingMatchService {
         };
       }),
     );
-    return datingPage(items, result.total, page, limit);
+    return {
+      ...datingPage(items, result.total, page, limit),
+      locked: false,
+      requiredTier: null,
+    };
   }
 
   static async listSent(userId: string, page: number, limit: number) {
@@ -361,10 +391,20 @@ export class DatingMatchService {
       unmatchedById: profile.id,
       unmatchReason: note,
     });
+    await DatingChatRepository.deleteByMatchId(match.id);
     return {
       id: updated.id,
       isActive: updated.isActive,
       unmatchedAt: updated.unmatchedAt?.toISOString() ?? null,
     };
+  }
+
+  static async rewind(userId: string) {
+    const profile = await requireDatingProfile(userId);
+    assertFeature(profile, 'rewind', 'Upgrade to GROOVE to revisit a skipped profile');
+    const last = await DatingLikeRepository.findLastPass(profile.id);
+    if (!last) throw new NotFoundError('No skipped profile to revisit');
+    await DatingLikeRepository.deleteById(last.id);
+    return { restoredProfileId: last.receiverProfileId };
   }
 }

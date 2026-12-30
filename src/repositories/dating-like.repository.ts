@@ -71,6 +71,17 @@ export class DatingLikeRepository {
     return hydrateLike(row!);
   }
 
+  static async findLastPass(senderProfileId: string) {
+    const row = await (
+      await datingCol('dating_likes')
+    ).findOne({ senderProfileId, isPass: true }, { sort: { createdAt: -1 } });
+    return row ? hydrateLike(row) : null;
+  }
+
+  static async deleteById(id: string) {
+    await (await datingCol('dating_likes')).deleteOne({ _id: id });
+  }
+
   static async countSince(senderProfileId: string, since: Date, isPass: boolean) {
     return (await datingCol('dating_likes')).countDocuments({
       senderProfileId,
@@ -88,11 +99,25 @@ export class DatingLikeRepository {
     return rows.map((row) => ({ receiverProfileId: String(row.receiverProfileId) }));
   }
 
+  static async countReceived(input: {
+    receiverProfileId: string;
+    excludedSenderIds: string[];
+  }) {
+    return (await datingCol('dating_likes')).countDocuments({
+      receiverProfileId: input.receiverProfileId,
+      isPass: false,
+      ...(input.excludedSenderIds.length > 0
+        ? { senderProfileId: { $nin: input.excludedSenderIds } }
+        : {}),
+    });
+  }
+
   static async listReceived(input: {
     receiverProfileId: string;
     excludedSenderIds: string[];
     skip: number;
     take: number;
+    sort?: 'recent' | 'priority';
   }) {
     const where = {
       receiverProfileId: input.receiverProfileId,
@@ -102,16 +127,19 @@ export class DatingLikeRepository {
         : {}),
     };
     const collection = await datingCol('dating_likes');
-    const [total, rows] = await Promise.all([
-      collection.countDocuments(where),
-      collection
-        .find(where)
-        .sort({ createdAt: -1 })
-        .skip(input.skip)
-        .limit(input.take)
-        .toArray(),
-    ]);
-    return { total, rows: await Promise.all(rows.map(hydrateLike)) };
+    const total = await collection.countDocuments(where);
+    const rows = await collection.find(where).sort({ createdAt: -1 }).toArray();
+    const hydrated = await Promise.all(rows.map(hydrateLike));
+    const ranked =
+      input.sort === 'priority'
+        ? hydrated.slice().sort((a, b) => {
+            const aPriority = a.senderProfile?.membershipTier === 'COSMIC' ? 1 : 0;
+            const bPriority = b.senderProfile?.membershipTier === 'COSMIC' ? 1 : 0;
+            if (bPriority !== aPriority) return bPriority - aPriority;
+            return b.createdAt.getTime() - a.createdAt.getTime();
+          })
+        : hydrated;
+    return { total, rows: ranked.slice(input.skip, input.skip + input.take) };
   }
 
   static async listSent(input: { senderProfileId: string; skip: number; take: number }) {

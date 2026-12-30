@@ -580,7 +580,8 @@ export const COMEDY_THUMBNAIL_CONTENT_TYPES = {
   'image/webp': 'webp',
 } as const;
 
-export type AllowedComedyThumbnailContentType = keyof typeof COMEDY_THUMBNAIL_CONTENT_TYPES;
+export type AllowedComedyThumbnailContentType =
+  keyof typeof COMEDY_THUMBNAIL_CONTENT_TYPES;
 
 const COMEDY_THUMBNAIL_KEY_PATTERN =
   /^comedy\/([0-9a-f-]{36})\/([0-9a-f-]{36})\.(jpg|png|webp)$/i;
@@ -588,10 +589,16 @@ const COMEDY_THUMBNAIL_KEY_PATTERN =
 export function isAllowedComedyThumbnailContentType(
   contentType: string,
 ): contentType is AllowedComedyThumbnailContentType {
-  return Object.prototype.hasOwnProperty.call(COMEDY_THUMBNAIL_CONTENT_TYPES, contentType);
+  return Object.prototype.hasOwnProperty.call(
+    COMEDY_THUMBNAIL_CONTENT_TYPES,
+    contentType,
+  );
 }
 
-export function buildComedyThumbnailObjectKey(userId: string, contentType: string): string {
+export function buildComedyThumbnailObjectKey(
+  userId: string,
+  contentType: string,
+): string {
   if (!isAllowedComedyThumbnailContentType(contentType)) {
     throw new ValidationError('Thumbnail must be a JPEG, PNG, or WebP');
   }
@@ -781,6 +788,7 @@ export async function signedAvatarUrl(
 export async function signedDatingPhotoUrl(
   objectKey: string | null | undefined,
 ): Promise<string | null> {
+  if (objectKey?.startsWith('https://')) return objectKey;
   return signedObjectUrl(
     objectKey,
     (key) => Boolean(parseDatingPhotoObjectKey(key) || parseDatingChatAttachmentKey(key)),

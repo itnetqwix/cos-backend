@@ -3,6 +3,7 @@ import { birthDateBounds, boundingBox } from '../services/dating-geo.js';
 import { ValidationError } from '../utils/response.js';
 import { withMongoTransaction } from '../utils/mongo-tx.js';
 import { DISCOVER_SCORE } from './dating-discovery.query.js';
+import { effectiveDatingTier, getEntitlements } from '../services/dating-entitlements.js';
 import { datingCol, datingId, hydrateDatingProfile } from './dating-mongo.js';
 import type { DatingProfileRecord } from './dating-profile.repository.js';
 
@@ -291,6 +292,15 @@ export class DatingDiscoveryRepository {
         }
         if (preferences.verifiedOnly && profile.verificationStatus !== 'VERIFIED')
           return false;
+        const signals = preferences.signalsFilter ?? [];
+        if (
+          signals.length > 0 &&
+          !(profile.cannabisVibes as string[] | undefined)?.some((vibe) =>
+            signals.includes(vibe),
+          )
+        ) {
+          return false;
+        }
         if (
           preferences.distanceDealbreaker &&
           input.viewer.latitudeFuzzy != null &&
@@ -341,6 +351,17 @@ export class DatingDiscoveryRepository {
             : 0) +
           (!preferences.verifiedOnly && profile.verificationStatus === 'VERIFIED'
             ? DISCOVER_SCORE.verified
+            : 0) +
+          (getEntitlements(effectiveDatingTier(input.viewer)).compatibleSooner ? 3 : 0) +
+          (getEntitlements(
+            effectiveDatingTier(
+              profile as {
+                membershipTier?: string | null;
+                membershipExpiresAt?: Date | null;
+              },
+            ),
+          ).seenByMore
+            ? 5
             : 0);
         return { id: String(profile._id), score, createdAt: profile.createdAt as Date };
       })

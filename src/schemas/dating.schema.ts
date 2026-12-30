@@ -133,6 +133,7 @@ export const datingPageQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).optional(),
   status: z.enum(reportStatuses).optional(),
   reasonCategory: z.enum(reportCategories).optional(),
+  sort: z.enum(['recent', 'priority']).optional(),
 });
 
 export const datingPhotoPresignSchema = z
@@ -174,6 +175,7 @@ export const datingPreferencesPatchSchema = z
     intentionsFilter: z.array(z.enum(intentionValues)).max(5).optional(),
     intentionsDealbreaker: z.boolean().optional(),
     verifiedOnly: z.boolean().optional(),
+    signalsFilter: z.array(z.string().trim().min(1).max(40)).max(8).optional(),
   })
   .strict();
 

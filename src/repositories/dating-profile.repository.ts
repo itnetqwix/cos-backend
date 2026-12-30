@@ -25,6 +25,7 @@ export type DatingPreferencesWrite = {
   intentionsFilter: string[];
   intentionsDealbreaker: boolean;
   verifiedOnly: boolean;
+  signalsFilter: string[];
 };
 
 export type DatingProfileWrite = {
@@ -94,6 +95,7 @@ const preferenceFields = [
   'intentionsFilter',
   'intentionsDealbreaker',
   'verifiedOnly',
+  'signalsFilter',
 ] as const;
 
 export class DatingProfileRepository {
@@ -156,7 +158,7 @@ export class DatingProfileRepository {
 
   static async update(
     id: string,
-    data: Prisma.DatingProfileUpdateInput,
+    data: Prisma.DatingProfileUpdateInput | Record<string, unknown>,
   ): Promise<DatingProfileRecord> {
     const patch = Object.fromEntries(
       Object.entries(data as Record<string, unknown>).filter(

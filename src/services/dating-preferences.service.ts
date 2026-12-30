@@ -5,11 +5,13 @@ import {
 } from '../repositories/dating-profile.repository.js';
 import { ValidationError } from '../utils/response.js';
 import { requireDatingProfile } from './dating-access.js';
-import { DATING_CONSUMPTION_HABITS } from './dating-constants.js';
+import { DATING_CANNABIS_VIBES, DATING_CONSUMPTION_HABITS } from './dating-constants.js';
+import { assertFeature } from './dating-entitlements.js';
 
 const GENDERS = new Set<string>(Object.values(DatingGender));
 const INTENTIONS = new Set<string>(Object.values(DatingIntention));
 const HABITS = new Set<string>(DATING_CONSUMPTION_HABITS);
+const SIGNALS = new Set<string>(DATING_CANNABIS_VIBES);
 
 export function assertPreferenceBounds(
   input: Partial<DatingPreferencesWrite>,
@@ -47,6 +49,12 @@ export function assertPreferenceBounds(
       throw new ValidationError('intentionsFilter contains an unsupported intention');
     }
   }
+  const signals = input.signalsFilter ?? current?.signalsFilter ?? [];
+  for (const signal of signals) {
+    if (!SIGNALS.has(signal)) {
+      throw new ValidationError('signalsFilter contains an unsupported signal');
+    }
+  }
 }
 
 export function toPreferenceView(preferences: DatingPreferencesWrite) {
@@ -63,6 +71,7 @@ export function toPreferenceView(preferences: DatingPreferencesWrite) {
     intentionsFilter: preferences.intentionsFilter,
     intentionsDealbreaker: preferences.intentionsDealbreaker,
     verifiedOnly: preferences.verifiedOnly,
+    signalsFilter: preferences.signalsFilter ?? [],
   };
 }
 
@@ -77,6 +86,39 @@ export class DatingPreferencesService {
     const profile = await requireDatingProfile(userId);
     if (!profile.preferences) throw new ValidationError('Dating preferences are missing');
     assertPreferenceBounds(input, profile.preferences);
+    const current = profile.preferences;
+    const changingDistance =
+      (input.maxDistanceMiles !== undefined &&
+        input.maxDistanceMiles !== current.maxDistanceMiles) ||
+      (input.distanceDealbreaker !== undefined &&
+        input.distanceDealbreaker !== current.distanceDealbreaker);
+    if (changingDistance) {
+      assertFeature(
+        profile,
+        'customizeDatingArea',
+        'Upgrade to GROOVE to customize your dating area',
+      );
+    }
+    const changingAdvanced =
+      input.cannabisHabitsFilter !== undefined ||
+      input.cannabisHabitsDealbreaker !== undefined ||
+      input.intentionsFilter !== undefined ||
+      input.intentionsDealbreaker !== undefined ||
+      input.verifiedOnly !== undefined;
+    if (changingAdvanced) {
+      assertFeature(
+        profile,
+        'advancedFilters',
+        'Upgrade to GROOVE to use advanced Discover filters',
+      );
+    }
+    if (input.signalsFilter !== undefined) {
+      assertFeature(
+        profile,
+        'signalsFilter',
+        'Upgrade to GROOVE to filter Discover by signals',
+      );
+    }
     const updated = await DatingProfileRepository.updatePreferences(profile.id, input);
     if (!updated.preferences) throw new ValidationError('Dating preferences are missing');
     return toPreferenceView(updated.preferences);

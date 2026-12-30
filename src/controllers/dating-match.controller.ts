@@ -44,6 +44,7 @@ export class DatingMatchController {
       datingActorId(request),
       page,
       limit,
+      query.sort,
     );
     return sendSuccess(reply, data, 'Received likes retrieved', HTTP_STATUS.OK);
   }

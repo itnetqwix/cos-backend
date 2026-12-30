@@ -21,6 +21,11 @@ import {
 } from '../utils/response.js';
 import { requireDatingProfile, rethrowDatingWrite } from './dating-access.js';
 import {
+  assertFeature,
+  effectiveDatingTier,
+  getEntitlements,
+} from './dating-entitlements.js';
+import {
   DATING_BIO_MAX,
   DATING_CONSUMPTION_HABITS,
   DATING_DISPLAY_NAME_MAX,
@@ -150,6 +155,7 @@ function defaultPreferences(
     intentionsFilter: overrides?.intentionsFilter ?? [],
     intentionsDealbreaker: overrides?.intentionsDealbreaker ?? false,
     verifiedOnly: overrides?.verifiedOnly ?? false,
+    signalsFilter: overrides?.signalsFilter ?? [],
   };
 }
 
@@ -271,6 +277,11 @@ export async function presentOwnProfile(profile: DatingProfileRecord) {
     isDistanceHidden: profile.isDistanceHidden,
     isAgeHidden: profile.isAgeHidden,
     prompts: readPrompts(profile.profilePrompts),
+    membershipTier: effectiveDatingTier(profile),
+    membershipExpiresAt: profile.membershipExpiresAt
+      ? new Date(profile.membershipExpiresAt).toISOString()
+      : null,
+    entitlements: getEntitlements(effectiveDatingTier(profile)),
   };
   assertPublicProfileHasNoSecrets(payload, 'owner');
   return payload;
@@ -295,6 +306,36 @@ export async function presentPublicProfile(
     sign,
     includeUnapprovedPhotos: viewer?.id === profile.id,
   });
+  if (
+    viewer &&
+    viewer.id !== profile.id &&
+    getEntitlements(effectiveDatingTier(viewer)).tailoredProfiles
+  ) {
+    const interests = new Set(
+      [...(viewer.lifestyleInterests ?? []), ...(viewer.cannabisVibes ?? [])].map(
+        (item) => String(item).toLowerCase(),
+      ),
+    );
+    payload.prompts = [...payload.prompts].sort((a, b) => {
+      const score = (prompt: { question: string; answer: string }) =>
+        [...interests].some(
+          (interest) =>
+            prompt.question.toLowerCase().includes(interest) ||
+            prompt.answer.toLowerCase().includes(interest),
+        )
+          ? 1
+          : 0;
+      return score(b) - score(a);
+    });
+    payload.photos = [...payload.photos].sort((a, b) => {
+      const score = (photo: { caption: string | null }) =>
+        photo.caption &&
+        [...interests].some((interest) => photo.caption!.toLowerCase().includes(interest))
+          ? 1
+          : 0;
+      return score(b) - score(a);
+    });
+  }
   assertPublicProfileHasNoSecrets(payload, 'public');
   return payload;
 }
@@ -370,6 +411,19 @@ export class DatingProfileService {
       isDistanceHidden: input.isDistanceHidden ?? profile.isDistanceHidden,
       isAgeHidden: input.isAgeHidden ?? profile.isAgeHidden,
     };
+    const locationChanged =
+      (input.city !== undefined && input.city !== profile.city) ||
+      (input.state !== undefined && input.state !== profile.state) ||
+      (input.country !== undefined && input.country !== profile.country) ||
+      input.latitude !== undefined ||
+      input.longitude !== undefined;
+    if (locationChanged && profile.status === DatingProfileStatus.ACTIVE) {
+      assertFeature(
+        profile,
+        'updateLocation',
+        'Upgrade to GROOVE to update location anytime',
+      );
+    }
     const write = buildProfileWrite(userId, merged);
     const data: Prisma.DatingProfileUpdateInput = {
       displayName: write.displayName,

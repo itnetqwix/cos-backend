@@ -139,6 +139,14 @@ const envSchema = z.object({
    * Empty means `dev` outside production and `manual` in production.
    */
   DATING_LIVENESS_PROVIDER: z.enum(['manual', 'dev']).optional(),
+  /**
+   * Mock Hippie Mates plan activation. Empty means on outside production.
+   * Production stays off until a payment gateway is wired.
+   */
+  DATING_MEMBERSHIP_TEST_MODE: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((value) => (value === undefined ? undefined : value === 'true')),
   /** Nominatim-compatible search endpoint for onboarding address autocomplete. */
   DATING_GEOCODER_URL: z.string().default('https://nominatim.openstreetmap.org'),
   DATING_GEOCODER_USER_AGENT: z
