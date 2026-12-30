@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { ageFromBirthDate, distanceMiles } from './dating-geo.js';
 import { isDatingVideoObjectKey } from './storage.service.js';
 import { DATING_VISIBILITY_DEFAULTS } from './dating-constants.js';
+import { effectiveDatingTier } from './dating-entitlements.js';
 
 export interface DatingPrompt {
   promptId: string;
@@ -123,6 +124,8 @@ type NarrativeSource = {
   latitudeFuzzy: number | null;
   longitudeFuzzy: number | null;
   photos: PhotoLike[];
+  membershipTier?: string | null;
+  membershipExpiresAt?: Date | string | null;
 } & Partial<DetailSource>;
 
 type DetailSource = {
@@ -270,6 +273,7 @@ export async function presentNarrative(
       connectionTypes: profile.connectionTypes ?? [],
     },
     details: presentDetails(profile),
+    foundingMember: effectiveDatingTier(profile) !== 'FREE',
   };
 }
 

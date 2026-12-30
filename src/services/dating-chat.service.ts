@@ -30,6 +30,7 @@ import { findProhibitedTerm } from './dating-policy.js';
 import { publishDating } from './dating-realtime.js';
 import { datingPartnerProfile } from './dating-partner.js';
 import { datingAccountConnected } from './dating-presence.js';
+import { effectiveDatingTier } from './dating-entitlements.js';
 import { primaryPhoto } from './dating-view.js';
 import { datingMessageStatus } from './dating-message-status.js';
 import {
@@ -118,6 +119,7 @@ export class DatingChatService {
                 primaryPhotoUrl: photo
                   ? await signedDatingPhotoUrl(photo.objectKey)
                   : null,
+                foundingMember: effectiveDatingTier(other) !== 'FREE',
               }
             : null,
           lastMessage: last ? await presentMessage(last) : null,

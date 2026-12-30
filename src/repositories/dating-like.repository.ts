@@ -142,8 +142,19 @@ export class DatingLikeRepository {
     return { total, rows: ranked.slice(input.skip, input.skip + input.take) };
   }
 
-  static async listSent(input: { senderProfileId: string; skip: number; take: number }) {
-    const where = { senderProfileId: input.senderProfileId, isPass: false };
+  static async listSent(input: {
+    senderProfileId: string;
+    skip: number;
+    take: number;
+    excludedReceiverIds?: string[];
+  }) {
+    const where = {
+      senderProfileId: input.senderProfileId,
+      isPass: false,
+      ...(input.excludedReceiverIds?.length
+        ? { receiverProfileId: { $nin: input.excludedReceiverIds } }
+        : {}),
+    };
     const collection = await datingCol('dating_likes');
     const [total, rows] = await Promise.all([
       collection.countDocuments(where),

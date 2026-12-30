@@ -72,11 +72,14 @@ export class DatingMatchRepository {
     >;
   }
 
-  static async partnerIds(profileId: string): Promise<string[]> {
+  static async partnerIds(profileId: string, activeOnly = false): Promise<string[]> {
     const rows = await (
       await datingCol('dating_matches')
     )
-      .find({ $or: [{ profileLowId: profileId }, { profileHighId: profileId }] })
+      .find({
+        ...(activeOnly ? { isActive: true } : {}),
+        $or: [{ profileLowId: profileId }, { profileHighId: profileId }],
+      })
       .toArray();
     return rows.map((row) =>
       row.profileLowId === profileId

@@ -282,6 +282,7 @@ export async function presentOwnProfile(profile: DatingProfileRecord) {
       ? new Date(profile.membershipExpiresAt).toISOString()
       : null,
     entitlements: getEntitlements(effectiveDatingTier(profile)),
+    foundingMember: effectiveDatingTier(profile) !== 'FREE',
   };
   assertPublicProfileHasNoSecrets(payload, 'owner');
   return payload;
@@ -336,6 +337,7 @@ export async function presentPublicProfile(
       return score(b) - score(a);
     });
   }
+  payload.foundingMember = effectiveDatingTier(profile) !== 'FREE';
   assertPublicProfileHasNoSecrets(payload, 'public');
   return payload;
 }

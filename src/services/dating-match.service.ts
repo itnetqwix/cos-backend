@@ -236,6 +236,7 @@ export class DatingMatchService {
         displayName: other.displayName,
         primaryPhotoUrl: photo ? await signedDatingPhotoUrl(photo.objectKey) : null,
         verificationStatus: other.verificationStatus ?? null,
+        foundingMember: effectiveDatingTier(other) !== 'FREE',
       },
       conversationId: conversation?.id ?? null,
       firstMessage: first
@@ -380,10 +381,12 @@ export class DatingMatchService {
 
   static async listSent(userId: string, page: number, limit: number) {
     const profile = await requireDatingProfile(userId);
+    const matched = await DatingMatchRepository.partnerIds(profile.id, true);
     const result = await DatingLikeRepository.listSent({
       senderProfileId: profile.id,
       skip: (page - 1) * limit,
       take: limit,
+      excludedReceiverIds: matched,
     });
     const items = await Promise.all(
       result.rows.map(async (like) => ({
