@@ -195,13 +195,20 @@ export async function attachDatingSocket(app: FastifyInstance): Promise<Server |
 
   setDatingSocketFanout(emitDatingSocket);
 
-  app.addHook('onClose', async () => {
+  const closeSocket = async () => {
     setDatingSocketFanout(null);
     resetDatingPresence();
     if (!io) return;
     await io.close();
     io = null;
-  });
+  };
+  if (app.server.listening) {
+    app.server.once('close', () => {
+      void closeSocket();
+    });
+  } else {
+    app.addHook('onClose', closeSocket);
+  }
 
   return io;
 }

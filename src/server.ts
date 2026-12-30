@@ -10,8 +10,8 @@ const start = async () => {
   try {
     const app = await buildApp();
     const port = env.PORT;
-    await app.listen({ port, host: '0.0.0.0' });
     await attachDatingSocket(app);
+    await app.listen({ port, host: '0.0.0.0' });
     startPotcastsJoinWindowScheduler();
 
     console.log(`\n🚀 Server listening atu http://localhost:${port}`);
