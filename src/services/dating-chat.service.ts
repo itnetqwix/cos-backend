@@ -28,6 +28,8 @@ import {
 } from './dating-constants.js';
 import { findProhibitedTerm } from './dating-policy.js';
 import { publishDating } from './dating-realtime.js';
+import { datingPartnerProfile } from './dating-partner.js';
+import { datingAccountConnected } from './dating-presence.js';
 import { primaryPhoto } from './dating-view.js';
 import { datingMessageStatus } from './dating-message-status.js';
 import {
@@ -101,11 +103,7 @@ export class DatingChatService {
     return Promise.all(
       conversations.map(async (conversation) => {
         const match = matches.find((item) => item.id === conversation.matchId);
-        const other = match
-          ? match.profileLowId === profile.id
-            ? match.profileHigh
-            : match.profileLow
-          : null;
+        const other = match ? datingPartnerProfile(match, profile.id) : null;
         const photo = other ? primaryPhoto(other.photos) : null;
         const last = conversation.messages[0] ?? null;
         return {
@@ -135,8 +133,26 @@ export class DatingChatService {
     page: number,
     limit: number,
   ) {
-    const { profile } = await loadConversation(userId, conversationId);
-    await DatingChatRepository.markDelivered(conversationId, profile.id, new Date());
+    const { profile, otherId } = await loadConversation(userId, conversationId);
+    const deliveredAt = new Date();
+    const delivered = await DatingChatRepository.markDelivered(
+      conversationId,
+      profile.id,
+      deliveredAt,
+    );
+    if (delivered.count > 0) {
+      const other = await DatingProfileRepository.findById(otherId);
+      const conversation = await DatingChatRepository.findById(conversationId);
+      if (other) {
+        publishDating([assertSingleDatingOwner(other)], {
+          type: 'delivered',
+          conversationId,
+          matchId: conversation?.matchId,
+          profileId: profile.id,
+          deliveredAt: deliveredAt.toISOString(),
+        });
+      }
+    }
     const result = await DatingChatRepository.listMessages({
       conversationId,
       skip: (page - 1) * limit,
@@ -214,8 +230,10 @@ export class DatingChatService {
       attachmentMime,
       attachmentBytes,
     });
-    const view = await presentMessage(message);
     const other = await DatingProfileRepository.findById(otherId);
+    const conversation = await DatingChatRepository.findById(conversationId);
+    const matchId = conversation?.matchId;
+    let view = await presentMessage(message);
     if (other) {
       await DatingNotificationRepository.create({
         profileId: other.id,
@@ -224,13 +242,56 @@ export class DatingChatService {
         body,
         relatedEntityId: conversationId,
       });
-      publishDating([assertSingleDatingOwner(other)], {
+      const otherOwner = assertSingleDatingOwner(other);
+      if (datingAccountConnected(otherOwner)) {
+        const deliveredAt = new Date();
+        await DatingChatRepository.markDelivered(conversationId, other.id, deliveredAt);
+        view = await presentMessage({
+          ...message,
+          deliveredAt,
+        });
+        publishDating([userId, otherOwner], {
+          type: 'delivered',
+          conversationId,
+          matchId,
+          profileId: other.id,
+          deliveredAt: deliveredAt.toISOString(),
+        });
+      }
+      publishDating([userId, otherOwner], {
         type: 'message',
         conversationId,
+        matchId,
         message: view,
       });
     }
     return view;
+  }
+
+  static async markDeliveredForOnlineRecipient(userId: string) {
+    const profile = await requireDatingProfile(userId);
+    const matches = await DatingMatchRepository.listForProfile(profile.id, true);
+    const deliveredAt = new Date();
+    for (const match of matches) {
+      const conversation =
+        match.conversation ?? (await DatingChatRepository.findByMatchId(match.id));
+      if (!conversation) continue;
+      const delivered = await DatingChatRepository.markDelivered(
+        conversation.id,
+        profile.id,
+        deliveredAt,
+      );
+      if (delivered.count === 0) continue;
+      const other = datingPartnerProfile(match, profile.id);
+      if (!other) continue;
+      publishDating([assertSingleDatingOwner(other)], {
+        type: 'delivered',
+        conversationId: conversation.id,
+        matchId: match.id,
+        profileId: profile.id,
+        deliveredAt: deliveredAt.toISOString(),
+      });
+    }
   }
 
   private static async recordPolicyViolation(
@@ -280,10 +341,12 @@ export class DatingChatService {
       readAt,
     );
     const other = await DatingProfileRepository.findById(otherId);
+    const conversation = await DatingChatRepository.findById(conversationId);
     if (other) {
-      publishDating([assertSingleDatingOwner(other)], {
+      publishDating([assertSingleDatingOwner(other), userId], {
         type: 'read',
         conversationId,
+        matchId: conversation?.matchId,
         userId,
         profileId: profile.id,
         lastReadAt: readAt.toISOString(),

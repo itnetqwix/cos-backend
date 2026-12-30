@@ -1,26 +1,29 @@
 /**
  * In-process fanout for 420 Dating.
  *
- * No WebSocket package is installed. GET /api/v1/dating/chat/stream is a
- * server-sent event response. Clients reconnect with the `retry:` hint.
+ * Primary transport is Socket.IO at `/api/v1/socket.io` (cookie path is
+ * `/api/v1`, so the handshake must stay under that prefix). GET
+ * `/api/v1/dating/chat/stream` remains the SSE fallback.
  *
- * Sinks are keyed by Ripskis user id (the JWT subject). The roadmap text
- * says profileId. One user has one dating profile, and the stream
- * authenticates the user before a profile row is required.
+ * Sinks are keyed by Hippie Mates account id (the session JWT subject).
  *
- * Single API process only. A second Node instance does not see this map.
- * Redis is not a project dependency. Postgres LISTEN/NOTIFY is not used:
- * the configured database is reached through a pooler, and LISTEN does not
- * survive transaction-mode pooling. A shared bus needs a direct Redis (or
- * equivalent) URL, one subscriber connection per API process, and a deploy
- * that runs more than one API instance. Until that exists, run one API process.
+ * Single API process only unless a shared adapter is added. Until that
+ * exists, run one API process or sticky sessions.
  */
 
 export type DatingRealtimeEvent =
-  | { type: 'message'; conversationId: string; message: unknown }
+  | { type: 'message'; conversationId: string; matchId?: string; message: unknown }
+  | {
+      type: 'delivered';
+      conversationId: string;
+      matchId?: string;
+      profileId: string;
+      deliveredAt: string;
+    }
   | {
       type: 'read';
       conversationId: string;
+      matchId?: string;
       userId: string;
       profileId: string;
       lastReadAt: string;
@@ -31,11 +34,28 @@ export type DatingRealtimeEvent =
       likeId: string;
       senderProfileId: string;
       receiverProfileId: string;
+    }
+  | {
+      type: 'unmatched';
+      matchId: string;
+      conversationId: string | null;
+    }
+  | {
+      type: 'typing';
+      matchId: string;
+      profileId: string;
+      typing: boolean;
     };
 
 type Sink = (event: DatingRealtimeEvent) => void;
+type SocketFanout = (userIds: string[], event: DatingRealtimeEvent) => void;
 
 const listeners = new Map<string, Set<Sink>>();
+let socketFanout: SocketFanout | null = null;
+
+export function setDatingSocketFanout(fanout: SocketFanout | null): void {
+  socketFanout = fanout;
+}
 
 export function subscribeDating(userId: string, sink: Sink): () => void {
   let set = listeners.get(userId);
@@ -58,6 +78,7 @@ export function publishDating(userIds: string[], event: DatingRealtimeEvent): vo
     if (!set) continue;
     for (const sink of set) sink(event);
   }
+  socketFanout?.(userIds, event);
 }
 
 export function datingSubscriberCount(userId?: string): number {

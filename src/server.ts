@@ -1,5 +1,6 @@
 import { buildApp } from './app.js';
 import { env } from './config/env.js';
+import { attachDatingSocket } from './services/dating-socket.js';
 import {
   startPotcastsJoinWindowScheduler,
   stopPotcastsJoinWindowScheduler,
@@ -10,6 +11,7 @@ const start = async () => {
     const app = await buildApp();
     const port = env.PORT;
     await app.listen({ port, host: '0.0.0.0' });
+    await attachDatingSocket(app);
     startPotcastsJoinWindowScheduler();
 
     console.log(`\n🚀 Server listening atu http://localhost:${port}`);

@@ -28,6 +28,7 @@ import { presentPublicProfile } from './dating-profile.service.js';
 import { isDatingVideoObjectKey, signedDatingPhotoUrl } from './storage.service.js';
 import { likedItemLabel } from './dating-liked-item.js';
 import { publishDating } from './dating-realtime.js';
+import { datingPartnerProfile } from './dating-partner.js';
 import { DatingNotificationType } from '@prisma/client';
 
 export function canonicalProfilePair(a: string, b: string) {
@@ -215,17 +216,16 @@ export class DatingMatchService {
     match: NonNullable<Awaited<ReturnType<typeof DatingMatchRepository.findById>>>,
     viewerProfileId: string,
   ) {
-    const other =
-      match.profileLowId === viewerProfileId ? match.profileHigh : match.profileLow;
+    const other = datingPartnerProfile(match, viewerProfileId);
+    if (!other) {
+      throw new NotFoundError('Match not found');
+    }
     const photo = primaryPhoto(other.photos);
     const conversation = match.conversation
       ? match.conversation
       : await DatingChatRepository.findByMatchId(match.id);
     const first = conversation
-      ? await DatingChatRepository.latestOtherMessage(
-          conversation.id,
-          viewerProfileId === other.id ? match.profileLowId : viewerProfileId,
-        )
+      ? await DatingChatRepository.latestOtherMessage(conversation.id, viewerProfileId)
       : null;
     return {
       id: match.id,
@@ -242,6 +242,10 @@ export class DatingMatchService {
         ? { id: first.id, body: first.body, createdAt: first.createdAt.toISOString() }
         : null,
       likedItem: await this.likedItemForMatch(match, viewerProfileId, other),
+      partnerProfile: await presentPublicProfile(
+        other,
+        other.id === match.profileLow?.id ? match.profileHigh : match.profileLow,
+      ),
     };
   }
 
@@ -433,7 +437,13 @@ export class DatingMatchService {
 
   static async getMatch(userId: string, matchId: string) {
     const profile = await requireDatingProfile(userId);
-    const match = await DatingMatchRepository.findById(matchId);
+    let match = await DatingMatchRepository.findById(matchId);
+    if (!match) {
+      const conversation = await DatingChatRepository.findById(matchId);
+      if (conversation?.matchId) {
+        match = await DatingMatchRepository.findById(conversation.matchId);
+      }
+    }
     if (
       !match ||
       (match.profileLowId !== profile.id && match.profileHighId !== profile.id)
@@ -460,7 +470,18 @@ export class DatingMatchService {
       unmatchedById: profile.id,
       unmatchReason: note,
     });
+    const conversation = match.conversation
+      ? match.conversation
+      : await DatingChatRepository.findByMatchId(match.id);
     await DatingChatRepository.deleteByMatchId(match.id);
+    const other = datingPartnerProfile(match, profile.id);
+    const recipients = [userId];
+    if (other) recipients.push(assertSingleDatingOwner(other));
+    publishDating(recipients, {
+      type: 'unmatched',
+      matchId: match.id,
+      conversationId: conversation?.id ?? null,
+    });
     return {
       id: updated.id,
       isActive: updated.isActive,

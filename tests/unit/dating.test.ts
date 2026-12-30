@@ -489,7 +489,14 @@ describe('420 dating backend', { concurrency: false }, () => {
     DatingLikeRepository.findPair = async (sender, receiver) => {
       const row = likes.get(`${sender}:${receiver}`);
       return row
-        ? ({ ...row, senderProfileId: sender, receiverProfileId: receiver } as never)
+        ? ({
+            ...row,
+            senderProfileId: sender,
+            receiverProfileId: receiver,
+            createdAt: new Date('2026-11-20T00:00:00.000Z'),
+            targetType: LikeTargetType.PROFILE,
+            targetId: null,
+          } as never)
         : null;
     };
     DatingLikeRepository.create = async (data) => {
@@ -497,6 +504,9 @@ describe('420 dating backend', { concurrency: false }, () => {
         id: `like-${likes.size + 1}`,
         isPass: data.isPass,
         comment: data.comment,
+        createdAt: new Date('2026-11-20T00:00:00.000Z'),
+        targetType: data.targetType,
+        targetId: data.targetId ?? null,
       };
       likes.set(`${data.senderProfileId}:${data.receiverProfileId}`, row);
       return { ...data, ...row, createdAt: new Date() } as never;
