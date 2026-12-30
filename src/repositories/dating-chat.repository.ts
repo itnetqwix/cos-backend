@@ -15,6 +15,7 @@ export type DatingMessageRecord = {
   attachmentBytes: number | null;
   isRead: boolean;
   readAt: Date | null;
+  deliveredAt: Date | null;
   createdAt: Date;
 };
 
@@ -111,6 +112,7 @@ export class DatingChatRepository {
         ...data,
         isRead: false,
         readAt: null,
+        deliveredAt: null,
         createdAt: now,
       };
       await (await datingCol('dating_messages')).insertOne(doc, { session });
@@ -174,6 +176,24 @@ export class DatingChatRepository {
     return new Map(rows.map((row) => [row._id, row.count]));
   }
 
+  static async markDelivered(
+    conversationId: string,
+    readerProfileId: string,
+    deliveredAt: Date,
+  ) {
+    const result = await (
+      await datingCol('dating_messages')
+    ).updateMany(
+      {
+        conversationId,
+        senderProfileId: { $ne: readerProfileId },
+        $or: [{ deliveredAt: null }, { deliveredAt: { $exists: false } }],
+      },
+      { $set: { deliveredAt } },
+    );
+    return { count: result.modifiedCount };
+  }
+
   static async markRead(conversationId: string, readerProfileId: string, readAt: Date) {
     const result = await (
       await datingCol('dating_messages')
@@ -183,7 +203,7 @@ export class DatingChatRepository {
         senderProfileId: { $ne: readerProfileId },
         isRead: false,
       },
-      { $set: { isRead: true, readAt } },
+      { $set: { isRead: true, readAt, deliveredAt: readAt } },
     );
     return { count: result.modifiedCount };
   }

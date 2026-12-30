@@ -2,10 +2,19 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   effectiveDatingTier,
+  foundingPremiumEntitlements,
   getEntitlements,
+  membershipExpiry,
   requiredTierFor,
   utcDayKey,
 } from '../../src/services/dating-entitlements.js';
+import {
+  currencyForCountry,
+  foundingPriceQuote,
+} from '../../src/services/dating-currency.js';
+import { datingMessageStatus } from '../../src/services/dating-message-status.js';
+import { likedItemLabel } from '../../src/services/dating-liked-item.js';
+import { DatingMembershipService } from '../../src/services/dating-membership.service.js';
 import { DatingQuotaService } from '../../src/services/dating-quota.service.js';
 import { DatingUsageRepository } from '../../src/repositories/dating-usage.repository.js';
 import { DatingMatchService } from '../../src/services/dating-match.service.js';
@@ -93,5 +102,63 @@ describe('Hippie Mates entitlements', () => {
     DatingMatchRepository.findById = originalFindMatch;
     DatingMatchRepository.unmatch = originalUnmatch;
     DatingChatRepository.deleteByMatchId = originalDelete;
+  });
+
+  it('prices Founding Premium at $4.20/mo and $42/yr and converts by country', () => {
+    const catalog = DatingMembershipService.catalog('United States');
+    assert.equal(catalog.founding.monthlyUsd, 4.2);
+    assert.equal(catalog.founding.yearlyUsd, 42);
+    assert.equal(catalog.founding.quote.monthlyLabel, '$4.20/mo');
+    assert.equal(catalog.founding.quote.yearlyLabel, '$42/yr');
+    assert.equal(currencyForCountry('India'), 'INR');
+    assert.equal(currencyForCountry('Russia'), 'RUB');
+    assert.equal(currencyForCountry('Canada'), 'USD');
+    assert.match(foundingPriceQuote('India').monthlyLabel, /^₹/);
+    assert.match(foundingPriceQuote('Russia').yearlyLabel, /^₽/);
+    const founding = foundingPremiumEntitlements();
+    assert.equal(founding.dailySwipes, null);
+    assert.equal(founding.dailyLikes, null);
+    assert.equal(founding.seeIncomingLikes, true);
+    assert.equal(founding.rewind, true);
+    assert.equal(founding.weeklySaves, 10);
+    const yearly = membershipExpiry('1y', new Date('2026-01-15T00:00:00.000Z'));
+    assert.equal(yearly.toISOString().slice(0, 10), '2027-01-15');
+  });
+
+  it('maps WhatsApp-style message ticks', () => {
+    assert.equal(datingMessageStatus({ isRead: false, deliveredAt: null }), 'sent');
+    assert.equal(
+      datingMessageStatus({ isRead: false, deliveredAt: new Date() }),
+      'delivered',
+    );
+    assert.equal(datingMessageStatus({ isRead: true, deliveredAt: null }), 'read');
+  });
+
+  it('labels the liked photo or video that opened the match', () => {
+    assert.equal(
+      likedItemLabel({
+        targetType: 'PHOTO',
+        mediaKind: 'photo',
+        likedOwnMedia: true,
+      }),
+      'Liked your photo',
+    );
+    assert.equal(
+      likedItemLabel({
+        targetType: 'PHOTO',
+        mediaKind: 'video',
+        likedOwnMedia: true,
+      }),
+      'Liked your video',
+    );
+    assert.equal(
+      likedItemLabel({
+        comment: 'This trail shot is perfect',
+        targetType: 'PHOTO',
+        mediaKind: 'photo',
+        likedOwnMedia: true,
+      }),
+      'This trail shot is perfect',
+    );
   });
 });

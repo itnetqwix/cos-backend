@@ -8,10 +8,17 @@ import {
   DATING_TIERS,
   DatingBillingDuration,
   DatingTier,
+  FOUNDING_PREMIUM_TIER,
   effectiveDatingTier,
+  foundingPremiumEntitlements,
   getEntitlements,
   membershipExpiry,
 } from './dating-entitlements.js';
+import {
+  DATING_USD_BASE,
+  DATING_USD_RATES,
+  foundingPriceQuote,
+} from './dating-currency.js';
 
 export function membershipTestModeEnabled() {
   if (env.DATING_MEMBERSHIP_TEST_MODE === true) return true;
@@ -20,7 +27,8 @@ export function membershipTestModeEnabled() {
 }
 
 export class DatingMembershipService {
-  static catalog() {
+  static catalog(country?: string | null, locale?: string | null) {
+    const quote = foundingPriceQuote(country, locale);
     return {
       testMode: membershipTestModeEnabled(),
       tiers: DATING_TIERS,
@@ -29,6 +37,18 @@ export class DatingMembershipService {
       entitlements: Object.fromEntries(
         DATING_TIERS.map((tier) => [tier, getEntitlements(tier)]),
       ),
+      founding: {
+        name: 'Founding Hippie Mates',
+        tagline: 'Founding Hippie Mates Rate — Lock in early pricing for a limited time',
+        entitlementTier: FOUNDING_PREMIUM_TIER,
+        monthlyUsd: DATING_USD_BASE.monthly,
+        yearlyUsd: DATING_USD_BASE.yearly,
+        savePercent: DATING_USD_BASE.yearlySavePercent,
+        rates: DATING_USD_RATES,
+        quote,
+        entitlements: foundingPremiumEntitlements(),
+        boost: 'coming_soon',
+      },
     };
   }
 
@@ -48,23 +68,28 @@ export class DatingMembershipService {
 
   static async activate(
     userId: string,
-    input: { tier: DatingTier; duration: DatingBillingDuration },
+    input: { tier: DatingTier | 'FOUNDING'; duration: DatingBillingDuration },
   ) {
     if (!membershipTestModeEnabled()) {
       throw new ForbiddenError(
         'Plan checkout is in test mode until a payment gateway is configured',
       );
     }
-    if (input.tier === 'FREE' || !DATING_TIERS.includes(input.tier)) {
-      throw new ValidationError('Choose GROOVE, BLOOM, or COSMIC');
+    const tier =
+      (input.tier as string) === 'FOUNDING' ? FOUNDING_PREMIUM_TIER : input.tier;
+    if (tier === 'FREE' || !DATING_TIERS.includes(tier as DatingTier)) {
+      throw new ValidationError('Choose GROOVE, BLOOM, COSMIC, or FOUNDING');
     }
-    if (!DATING_BILLING_DURATIONS.includes(input.duration)) {
+    if (
+      !(DATING_BILLING_DURATIONS as readonly string[]).includes(input.duration) &&
+      input.duration !== '1y'
+    ) {
       throw new ValidationError('Choose a billing duration');
     }
     const profile = await requireDatingProfile(userId);
     const expiresAt = membershipExpiry(input.duration);
     await DatingProfileRepository.update(profile.id, {
-      membershipTier: input.tier,
+      membershipTier: tier as DatingTier,
       membershipExpiresAt: expiresAt,
       membershipDuration: input.duration,
     });

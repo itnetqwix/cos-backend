@@ -29,6 +29,7 @@ import {
 import { findProhibitedTerm } from './dating-policy.js';
 import { publishDating } from './dating-realtime.js';
 import { primaryPhoto } from './dating-view.js';
+import { datingMessageStatus } from './dating-message-status.js';
 import {
   assertDatingImageSize,
   buildDatingChatAttachmentKey,
@@ -66,8 +67,10 @@ async function presentMessage(message: {
   attachmentKey: string | null;
   isRead: boolean;
   readAt: Date | null;
+  deliveredAt?: Date | null;
   createdAt: Date;
 }) {
+  const deliveredAt = message.deliveredAt ?? null;
   return {
     id: message.id,
     conversationId: message.conversationId,
@@ -78,6 +81,8 @@ async function presentMessage(message: {
       : null,
     isRead: message.isRead,
     readAt: message.readAt?.toISOString() ?? null,
+    deliveredAt: deliveredAt ? deliveredAt.toISOString() : null,
+    status: datingMessageStatus({ isRead: message.isRead, deliveredAt }),
     createdAt: message.createdAt.toISOString(),
   };
 }
@@ -130,7 +135,8 @@ export class DatingChatService {
     page: number,
     limit: number,
   ) {
-    await loadConversation(userId, conversationId);
+    const { profile } = await loadConversation(userId, conversationId);
+    await DatingChatRepository.markDelivered(conversationId, profile.id, new Date());
     const result = await DatingChatRepository.listMessages({
       conversationId,
       skip: (page - 1) * limit,

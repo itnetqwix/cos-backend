@@ -139,6 +139,7 @@ export class DatingMatchRepository {
             senderProfileId: data.firstMessage.senderProfileId,
             body: data.firstMessage.body,
             isRead: false,
+            deliveredAt: null,
             createdAt: now,
           },
           { session },

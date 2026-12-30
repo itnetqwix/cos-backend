@@ -9,8 +9,8 @@ import { z } from 'zod';
 
 const activateSchema = z
   .object({
-    tier: z.enum(['GROOVE', 'BLOOM', 'COSMIC']),
-    duration: z.enum(['1w', '1m', '3m', '6m']),
+    tier: z.enum(['GROOVE', 'BLOOM', 'COSMIC', 'FOUNDING']),
+    duration: z.enum(['1w', '1m', '3m', '6m', '1y']),
   })
   .strict();
 
@@ -18,10 +18,11 @@ const saveSchema = z.object({ profileId: z.string().uuid() }).strict();
 const saveParamSchema = z.object({ id: z.string().uuid() });
 
 export class DatingMembershipController {
-  static async catalog(_request: FastifyRequest, reply: FastifyReply) {
+  static async catalog(request: FastifyRequest, reply: FastifyReply) {
+    const query = request.query as { country?: string; locale?: string };
     return sendSuccess(
       reply,
-      DatingMembershipService.catalog(),
+      DatingMembershipService.catalog(query.country, query.locale),
       'Membership plans retrieved',
       HTTP_STATUS.OK,
     );

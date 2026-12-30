@@ -5,7 +5,9 @@ export const DATING_TIERS = ['FREE', 'GROOVE', 'BLOOM', 'COSMIC'] as const;
 export type DatingTier = (typeof DATING_TIERS)[number];
 
 export const DATING_BILLING_DURATIONS = ['1w', '1m', '3m', '6m'] as const;
-export type DatingBillingDuration = (typeof DATING_BILLING_DURATIONS)[number];
+export const FOUNDING_BILLING_DURATIONS = ['1m', '1y'] as const;
+export type DatingBillingDuration =
+  (typeof DATING_BILLING_DURATIONS)[number] | (typeof FOUNDING_BILLING_DURATIONS)[number];
 
 export type DatingFeature =
   | 'advancedFilters'
@@ -134,13 +136,21 @@ export function membershipExpiry(
   if (duration === '1m') expires.setUTCMonth(expires.getUTCMonth() + 1);
   if (duration === '3m') expires.setUTCMonth(expires.getUTCMonth() + 3);
   if (duration === '6m') expires.setUTCMonth(expires.getUTCMonth() + 6);
+  if (duration === '1y') expires.setUTCFullYear(expires.getUTCFullYear() + 1);
   return expires;
+}
+
+/** Launch paywall maps Founding Premium onto BLOOM entitlements. */
+export const FOUNDING_PREMIUM_TIER: DatingTier = 'BLOOM';
+
+export function foundingPremiumEntitlements() {
+  return getEntitlements(FOUNDING_PREMIUM_TIER);
 }
 
 export const DATING_PLAN_PRICES: Record<
   Exclude<DatingTier, 'FREE'>,
   Record<
-    DatingBillingDuration,
+    (typeof DATING_BILLING_DURATIONS)[number],
     { perMonthInr: number; totalInr: number; savePercent: number | null }
   >
 > = {

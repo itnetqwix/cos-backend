@@ -25,7 +25,8 @@ import {
 import { assertDatingTextAllowed } from './dating-policy.js';
 import { readPrompts, datingPage, primaryPhoto } from './dating-view.js';
 import { presentPublicProfile } from './dating-profile.service.js';
-import { signedDatingPhotoUrl } from './storage.service.js';
+import { isDatingVideoObjectKey, signedDatingPhotoUrl } from './storage.service.js';
+import { likedItemLabel } from './dating-liked-item.js';
 import { publishDating } from './dating-realtime.js';
 import { DatingNotificationType } from '@prisma/client';
 
@@ -234,11 +235,79 @@ export class DatingMatchService {
         id: other.id,
         displayName: other.displayName,
         primaryPhotoUrl: photo ? await signedDatingPhotoUrl(photo.objectKey) : null,
+        verificationStatus: other.verificationStatus ?? null,
       },
       conversationId: conversation?.id ?? null,
       firstMessage: first
         ? { id: first.id, body: first.body, createdAt: first.createdAt.toISOString() }
         : null,
+      likedItem: await this.likedItemForMatch(match, viewerProfileId, other),
+    };
+  }
+
+  private static async likedItemForMatch(
+    match: NonNullable<Awaited<ReturnType<typeof DatingMatchRepository.findById>>>,
+    viewerProfileId: string,
+    other: NonNullable<
+      Awaited<ReturnType<typeof DatingMatchRepository.findById>>
+    >['profileLow'],
+  ) {
+    const [sent, received] = await Promise.all([
+      DatingLikeRepository.findPair(viewerProfileId, other.id),
+      DatingLikeRepository.findPair(other.id, viewerProfileId),
+    ]);
+    const photoLike = [received, sent].find(
+      (like) =>
+        like && !like.isPass && like.targetType === LikeTargetType.PHOTO && like.targetId,
+    );
+    const chosen = photoLike ?? received ?? sent;
+    if (!chosen || chosen.isPass) return null;
+    const preview = await this.targetPreview(
+      chosen.receiverProfileId,
+      chosen.targetType,
+      chosen.targetId,
+    );
+    const photo =
+      chosen.targetType === LikeTargetType.PHOTO && chosen.targetId
+        ? await DatingPhotoRepository.findById(chosen.targetId)
+        : null;
+    const mediaKind =
+      photo && isDatingVideoObjectKey(photo.objectKey) ? 'video' : 'photo';
+    const likedOwnMedia = chosen.receiverProfileId === viewerProfileId;
+    const liker =
+      chosen.senderProfileId === other.id
+        ? other
+        : match.profileLowId === viewerProfileId
+          ? match.profileLow
+          : match.profileHigh;
+    const likerPhoto = primaryPhoto(liker.photos);
+    return {
+      likeId: chosen.id,
+      likedAt: chosen.createdAt.toISOString(),
+      comment: chosen.comment ?? null,
+      targetType: chosen.targetType,
+      targetId: chosen.targetId ?? null,
+      mediaKind: chosen.targetType === LikeTargetType.PHOTO ? mediaKind : null,
+      mediaUrl:
+        preview && 'previewUrl' in preview
+          ? preview.previewUrl
+          : photo
+            ? await signedDatingPhotoUrl(photo.objectKey)
+            : null,
+      label: likedItemLabel({
+        comment: chosen.comment,
+        targetType: chosen.targetType,
+        mediaKind: chosen.targetType === LikeTargetType.PHOTO ? mediaKind : null,
+        likedOwnMedia,
+      }),
+      likedOwnMedia,
+      liker: {
+        id: liker.id,
+        displayName: liker.displayName,
+        primaryPhotoUrl: likerPhoto
+          ? await signedDatingPhotoUrl(likerPhoto.objectKey)
+          : null,
+      },
     };
   }
 
